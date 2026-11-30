@@ -1707,39 +1707,39 @@ def _match_blocks_with_frame_ranges(
             if rec_is_owner and not frm_is_owner:
                 # Recorded Job ID IS assigned to this annotator -> ID is RIGHT, Frame is WRONG!
                 return (
-                    f"Sai Frame {side_label}: ID {rec_dist.job_id} ({rec_dist.start_frame}~{rec_dist.end_frame}) đúng, "
-                    f"ghi nhầm sang frame Job {frame_dist.job_id} ({frame_dist.start_frame}~{frame_dist.end_frame}) [{rec_dist.task_name}]"
+                    f"{side_label} · Sai Frame: {sf}~{ef} → ID {rec_dist.job_id} "
+                    f"({rec_dist.start_frame}~{rec_dist.end_frame}) [{rec_dist.task_name}]"
                 )
             if frm_is_owner and not rec_is_owner:
                 # Frame's Job IS assigned to this annotator -> Frame is RIGHT, Job ID is WRONG!
                 return (
-                    f"Sai ID Job {side_label}: ghi {rec_dist.job_id} ({rec_dist.start_frame}~{rec_dist.end_frame}), "
-                    f"đúng là {frame_dist.job_id} ({frame_dist.start_frame}~{frame_dist.end_frame}) [{frame_dist.task_name}]"
+                    f"{side_label} · Sai ID Job: {rec_dist.job_id} → {frame_dist.job_id} "
+                    f"({frame_dist.start_frame}~{frame_dist.end_frame}) [{frame_dist.task_name}]"
                 )
             if rec_is_owner and frm_is_owner:
                 # Same annotator owns both jobs -> flag clearly that ID and Frame disagree
                 return (
-                    f"Lệch ID Job / Frame {side_label}: ghi ID {rec_dist.job_id} ({rec_dist.start_frame}~{rec_dist.end_frame}), "
-                    f"frame thuộc Job {frame_dist.job_id} ({frame_dist.start_frame}~{frame_dist.end_frame}) [{frame_dist.task_name}]"
+                    f"{side_label} · Lệch ID/Frame: ID {rec_dist.job_id} ({rec_dist.start_frame}~{rec_dist.end_frame}) "
+                    f"≠ Frame {frame_dist.job_id} ({frame_dist.start_frame}~{frame_dist.end_frame}) [{frame_dist.task_name}]"
                 )
             # Neither has assignee match -> fallback to Job ID mismatch warning
             return (
-                f"Sai ID Job {side_label}: ghi {rec_dist.job_id} ({rec_dist.start_frame}~{rec_dist.end_frame}), "
-                f"đúng là {frame_dist.job_id} ({frame_dist.start_frame}~{frame_dist.end_frame}) [{frame_dist.task_name}]"
+                f"{side_label} · Sai ID Job: {rec_dist.job_id} → {frame_dist.job_id} "
+                f"({frame_dist.start_frame}~{frame_dist.end_frame}) [{frame_dist.task_name}]"
             )
 
         # Case 2: Recorded ID is valid in Distribution, but frame [sf, ef] falls outside ALL jobs in that task
         if rec_dist is not None and frame_dist is None:
             return (
-                f"Sai Frame {side_label}: ID {rec_dist.job_id} có frame {rec_dist.start_frame}~{rec_dist.end_frame}, "
-                f"đang ghi {sf}~{ef} [{rec_dist.task_name}]"
+                f"{side_label} · Sai Frame: {sf}~{ef} → ID {rec_dist.job_id} "
+                f"({rec_dist.start_frame}~{rec_dist.end_frame}) [{rec_dist.task_name}]"
             )
 
         # Case 3: Recorded ID missing/unknown, but frame matches a known Distribution job in the same task
         if rec_dist is None and frame_dist is not None:
             return (
-                f"Sai ID Job {side_label}: ghi {recorded_id or '(trống)'}, "
-                f"đúng là {frame_dist.job_id} ({frame_dist.start_frame}~{frame_dist.end_frame}) [{frame_dist.task_name}]"
+                f"{side_label} · Sai ID Job: {recorded_id or '(trống)'} → {frame_dist.job_id} "
+                f"({frame_dist.start_frame}~{frame_dist.end_frame}) [{frame_dist.task_name}]"
             )
         return ""
 
@@ -2297,7 +2297,7 @@ def _build_reviewer_audit(
                     actual_tn = other_segs[0].task_name or other_segs[0].task_name_key
                     raw_first = str(wb_blk.job_name or "").splitlines()[0].strip() if wb_blk.job_name else "(trống)"
                     issues.append(
-                        f"Sai Task Name WL Inspector: ghi '{raw_first}', đúng là '{actual_tn}' (Job {wb_blk.job_id})"
+                        f"WL Inspector · Sai Task: '{raw_first}' → '{actual_tn}' (Job {wb_blk.job_id})"
                     )
                     return issues
             rec_is_ann = bool(ann_keys) and any(set(s.assignee_keys) & ann_keys for s in rec_segs)
@@ -2305,26 +2305,21 @@ def _build_reviewer_audit(
             if rec_segs and rec_is_ann and not frm_is_ann:
                 # Job ID belongs to the annotator -> ID right, Start/End frame typed wrong
                 frame_wrong = True
-                ann_lbl = next((s.assignee_raw for s in rec_segs if set(s.assignee_keys) & ann_keys), "")
                 issues.append(
-                    f"Sai Frame WL Inspector: Job {wb_blk.job_id} ({_seg_range(rec_segs)}) của {ann_lbl} đúng, "
-                    f"nhưng ghi frame {sf}~{ef}"
-                    + (f" (thuộc Job {owner.job_id})" if owner is not None else "")
-                    + f" [{task_lbl}]"
+                    f"WL Inspector · Sai Frame: {sf}~{ef} → Job {wb_blk.job_id} ({_seg_range(rec_segs)}) [{task_lbl}]"
                 )
             elif owner is not None and owner.job_id != wb_blk.job_id:
-                rec_txt = f"{wb_blk.job_id} ({_seg_range(rec_segs)})" if rec_segs else f"{wb_blk.job_id or '(trống)'} (không có trong task)"
+                rec_txt = wb_blk.job_id or "(trống)"
                 issues.append(
-                    f"Sai ID Job WL Inspector: ghi {rec_txt}, frame {sf}~{ef} thuộc Job {owner.job_id} "
-                    f"({owner.start_frame}~{owner.end_frame}) [{task_lbl}]"
+                    f"WL Inspector · Sai ID Job: {rec_txt} → {owner.job_id} ({owner.start_frame}~{owner.end_frame}) [{task_lbl}]"
                 )
             elif rec_segs:
                 frame_wrong = True
                 issues.append(
-                    f"Sai Frame WL Inspector: Job {wb_blk.job_id} có frame {_seg_range(rec_segs)}, đang ghi {sf}~{ef} [{task_lbl}]"
+                    f"WL Inspector · Sai Frame: {sf}~{ef} → Job {wb_blk.job_id} ({_seg_range(rec_segs)}) [{task_lbl}]"
                 )
             elif owner is None:
-                issues.append(f"Frame {sf}~{ef} không thuộc Job nào trong task [{task_lbl}]")
+                issues.append(f"WL Inspector · Frame {sf}~{ef} không thuộc Job nào [{task_lbl}]")
         elif wb_blk.job_name and task_lbl:
             # Job ID & Frame match Distribution, verify Task Name matches too
             wb_tn = _clean_tn(wb_blk.job_name)
@@ -2337,7 +2332,7 @@ def _build_reviewer_audit(
             if wb_tn and dist_tn and wb_tn != dist_tn and wb_tn_nopfx != dist_tn and dist_tn not in wb_tn and wb_tn not in dist_tn:
                 raw_first = str(wb_blk.job_name).splitlines()[0].strip()
                 issues.append(
-                    f"Sai Task Name WL Inspector: ghi '{raw_first}', đúng là '{task_lbl}' (Job {wb_blk.job_id})"
+                    f"WL Inspector · Sai Task: '{raw_first}' → '{task_lbl}' (Job {wb_blk.job_id})"
                 )
 
         return issues
