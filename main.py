@@ -87,7 +87,7 @@ from updater import (
 
 
 APP_NAME = "Annotator & Inspector Report"
-APP_VERSION = "2.14"
+APP_VERSION = "2.15"
 
 DEFAULT_SP_WL_URL = (
     "https://hanwhaworkplace.sharepoint.com/:x:/r/sites/HVV-AILabAnnotation/"
@@ -2237,14 +2237,13 @@ class MainWindow(QMainWindow):
             "Work\nLoad",
             "Work\nBBOX",
             "Work\nTime",
-            "1st Err\n(BBOX)",
-            "2nd Err\n(BBOX)",
-            "1st Err\n(Frame)",
-            "2nd Err\n(Frame)",
+            "First Inspection\nError (By Frame)",
+            "Second Inspection\nError (By Frame)",
             "FRAME\n/ Hour",
             "BBOX\n/ Hour",
-            "Err Rate\nBBOX (%)",
-            "Err Rate\nFrame (%)",
+            "First Inspection\nError Rate (By Frame)",
+            "Second Inspection\nError Rate (By Frame)",
+            "Total Error Rate\n(By Frame)",
         ]
         total_rows = sum(len(g.rows) for g in groups)
         tbl.setColumnCount(len(headers))
@@ -2265,7 +2264,6 @@ class MainWindow(QMainWindow):
                 kpi_bg = t["tbl_kpi_bg"]
                 err_info = (
                     f"Worker (Lần 1 + Lần 2):\n"
-                    f"  • Lỗi BBOX:  {_fmt_int(r.total_err_bbox)} (Lần 1: {_fmt_int(r.err_first_bbox)} + Lần 2: {_fmt_int(r.err_second_bbox)})\n"
                     f"  • Lỗi Frame: {_fmt_int(r.total_err_frame)} (Lần 1: {_fmt_int(r.err_first)} + Lần 2: {_fmt_int(r.err_second)})"
                 )
                 tip = self._build_mismatch_tooltip(r, prefix=err_info)
@@ -2274,18 +2272,19 @@ class MainWindow(QMainWindow):
                     tbl.setItem(row_i, 0, self._make_item(disp_task, Qt.AlignmentFlag.AlignCenter, True, t["task_badge_fg"], t["task_badge_bg"]))
 
                 ann_lbl = f"{prefix_ic}{r.annotator}"
+                first_rate = (r.err_first / r.work_load * 100.0) if r.work_load > 0 else 0.0
+                second_rate = (r.err_second / r.work_load * 100.0) if r.work_load > 0 else 0.0
                 tbl.setItem(row_i, 1, self._make_item(ann_lbl, Qt.AlignmentFlag.AlignCenter, False, None, row_bg, tip, user_data=(r.annotator_key, r.task)))
                 tbl.setItem(row_i, 2, self._make_item(_fmt_int(r.work_load), bg=row_bg, tooltip=tip))
                 tbl.setItem(row_i, 3, self._make_item(_fmt_int(r.work_bbox), bg=row_bg, tooltip=tip))
                 tbl.setItem(row_i, 4, self._make_item(_fmt_time(r.work_time), tooltip=tip))
-                tbl.setItem(row_i, 5, self._make_item(_fmt_int(r.err_first_bbox), tooltip=tip))
-                tbl.setItem(row_i, 6, self._make_item(_fmt_int(r.err_second_bbox), tooltip=tip))
-                tbl.setItem(row_i, 7, self._make_item(_fmt_int(r.err_first), tooltip=tip))
-                tbl.setItem(row_i, 8, self._make_item(_fmt_int(r.err_second), tooltip=tip))
-                tbl.setItem(row_i, 9, self._make_item(_fmt_f2(r.frame_per_hour), bold=True, bg=kpi_bg))
-                tbl.setItem(row_i, 10, self._make_item(_fmt_f2(r.bbox_per_hour), bold=True, bg=kpi_bg))
-                tbl.setItem(row_i, 11, self._make_item(_fmt_f2(r.total_err_bbox_rate), bold=True, fg=t["danger"], tooltip=tip))
-                tbl.setItem(row_i, 12, self._make_item(_fmt_f2(r.total_err_rate), bold=True, fg=t["danger"], tooltip=tip))
+                tbl.setItem(row_i, 5, self._make_item(_fmt_int(r.err_first), tooltip=tip))
+                tbl.setItem(row_i, 6, self._make_item(_fmt_int(r.err_second), tooltip=tip))
+                tbl.setItem(row_i, 7, self._make_item(_fmt_f2(r.frame_per_hour), bold=True, bg=kpi_bg))
+                tbl.setItem(row_i, 8, self._make_item(_fmt_f2(r.bbox_per_hour), bold=True, bg=kpi_bg))
+                tbl.setItem(row_i, 9, self._make_item(_fmt_f2(first_rate), bold=True, fg=t["danger"], tooltip=tip))
+                tbl.setItem(row_i, 10, self._make_item(_fmt_f2(second_rate), bold=True, fg=t["danger"], tooltip=tip))
+                tbl.setItem(row_i, 11, self._make_item(_fmt_f2(r.total_err_rate), bold=True, fg=t["danger"], tooltip=tip))
 
             if n > 1:
                 tbl.setSpan(start_r, 0, n, 1)
@@ -2307,10 +2306,9 @@ class MainWindow(QMainWindow):
             "Số người",
             "Tổng Frame",
             "Tổng BBOX",
-            "Avg\nFrame/h",
-            "Avg\nBBOX/h",
-            "Err Rate\nBBOX (%)",
-            "Err Rate\nFrame (%)",
+            "FRAME Per Hour\n(Average)",
+            "BBOX Per Hour\n(Average)",
+            "Total Task Error Rate\n(By Frame)",
         ]
         stbl.setColumnCount(len(s_headers))
         stbl.setHorizontalHeaderLabels(s_headers)
@@ -2323,7 +2321,7 @@ class MainWindow(QMainWindow):
             avg_tip = (
                 f"Chỉ số trung bình & tỉ lệ lỗi của toàn bộ nhóm TASK {disp_task} ({n} người):\n"
                 f"  • Tổng Frame: {_fmt_int(grp.total_work_load)} | Tổng BBOX: {_fmt_int(grp.total_work_bbox)} | Tổng Time: {_fmt_time(grp.total_work_time)}h\n"
-                f"  • Tổng lỗi BBOX: {_fmt_int(grp.total_err_bbox)} ({_fmt_f2(grp.total_task_err_bbox_rate)}%) | Tổng lỗi Frame: {_fmt_int(grp.total_err_frame)} ({_fmt_f2(grp.total_task_err_rate)}%)"
+                f"  • Tổng lỗi Frame: {_fmt_int(grp.total_err_frame)} ({_fmt_f2(grp.total_task_err_rate)}%)"
             )
             stbl.setItem(idx, 0, self._make_item(disp_task, avg_align, True, t["task_badge_fg"], t["task_badge_bg"], tooltip=avg_tip))
             stbl.setItem(idx, 1, self._make_item(str(n), avg_align, False, None, task_avg_bg, tooltip=avg_tip))
@@ -2331,8 +2329,7 @@ class MainWindow(QMainWindow):
             stbl.setItem(idx, 3, self._make_item(_fmt_int(grp.total_work_bbox), bg=task_avg_bg, tooltip=avg_tip))
             stbl.setItem(idx, 4, self._make_item(_fmt_f2(grp.avg_frame_per_hour), avg_align, True, t["danger"], bg=task_avg_bg, tooltip=avg_tip))
             stbl.setItem(idx, 5, self._make_item(_fmt_f2(grp.avg_bbox_per_hour), avg_align, True, t["danger"], bg=task_avg_bg, tooltip=avg_tip))
-            stbl.setItem(idx, 6, self._make_item(_fmt_f2(grp.total_task_err_bbox_rate), avg_align, True, t["danger"], bg=task_avg_bg, tooltip=avg_tip))
-            stbl.setItem(idx, 7, self._make_item(_fmt_f2(grp.total_task_err_rate), avg_align, True, t["danger"], bg=task_avg_bg, tooltip=avg_tip))
+            stbl.setItem(idx, 6, self._make_item(_fmt_f2(grp.total_task_err_rate), avg_align, True, t["danger"], bg=task_avg_bg, tooltip=avg_tip))
         shdr = stbl.horizontalHeader()
         shdr.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         shdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
@@ -2346,14 +2343,13 @@ class MainWindow(QMainWindow):
             "Work\nLoad",
             "Work\nBBOX",
             "Work\nTime",
-            "1st Err\n(BBOX)",
-            "2nd Err\n(BBOX)",
-            "1st Err\n(Frame)",
-            "2nd Err\n(Frame)",
+            "First Inspection\nError (By Frame)",
+            "Second Inspection\nError (By Frame)",
             "FRAME Per\nHour",
             "BBOX Per\nHour",
-            "Err Rate\nBBOX (%)",
-            "Err Rate\nFrame (%)",
+            "First Inspection\nError Rate (By Frame)",
+            "Second Inspection\nError Rate (By Frame)",
+            "Total Error Rate\n(By Frame)",
         ]
         tbl.setColumnCount(len(headers))
         tbl.setHorizontalHeaderLabels(headers)
@@ -2364,22 +2360,23 @@ class MainWindow(QMainWindow):
         for row_i, r in enumerate(rows):
             row_bg, prefix_ic = self._row_status_style(r, hl)
             kpi_bg = t["tbl_kpi_bg"]
-            role_s = f"[Worker — {r.task}] Lỗi BBOX={_fmt_int(r.total_err_bbox)} ({_fmt_int(r.err_first_bbox)}+{_fmt_int(r.err_second_bbox)}) | Lỗi Frame={_fmt_int(r.total_err_frame)} ({_fmt_int(r.err_first)}+{_fmt_int(r.err_second)})"
+            role_s = f"[Worker — {r.task}] Lỗi Frame={_fmt_int(r.total_err_frame)} ({_fmt_int(r.err_first)}+{_fmt_int(r.err_second)})"
             tip = self._build_mismatch_tooltip(r, prefix=role_s)
             lbl = f"{prefix_ic}{r.annotator}"
+            first_rate = (r.err_first / r.work_load * 100.0) if r.work_load > 0 else 0.0
+            second_rate = (r.err_second / r.work_load * 100.0) if r.work_load > 0 else 0.0
 
             tbl.setItem(row_i, 0, self._make_item(lbl, Qt.AlignmentFlag.AlignCenter, True, None, row_bg, tip, user_data=(r.annotator_key, None)))
             tbl.setItem(row_i, 1, self._make_item(_fmt_int(r.work_load), bg=row_bg, tooltip=tip))
             tbl.setItem(row_i, 2, self._make_item(_fmt_int(r.work_bbox), bg=row_bg, tooltip=tip))
             tbl.setItem(row_i, 3, self._make_item(_fmt_time(r.work_time), tooltip=tip))
-            tbl.setItem(row_i, 4, self._make_item(_fmt_int(r.err_first_bbox), tooltip=tip))
-            tbl.setItem(row_i, 5, self._make_item(_fmt_int(r.err_second_bbox), tooltip=tip))
-            tbl.setItem(row_i, 6, self._make_item(_fmt_int(r.err_first), tooltip=tip))
-            tbl.setItem(row_i, 7, self._make_item(_fmt_int(r.err_second), tooltip=tip))
-            tbl.setItem(row_i, 8, self._make_item(_fmt_f2(r.frame_per_hour), bold=True, bg=kpi_bg))
-            tbl.setItem(row_i, 9, self._make_item(_fmt_f2(r.bbox_per_hour), bold=True, bg=kpi_bg))
-            tbl.setItem(row_i, 10, self._make_item(_fmt_f2(r.total_err_bbox_rate), bold=True, fg=t["danger"], tooltip=tip))
-            tbl.setItem(row_i, 11, self._make_item(_fmt_f2(r.total_err_rate), bold=True, fg=t["danger"], tooltip=tip))
+            tbl.setItem(row_i, 4, self._make_item(_fmt_int(r.err_first), tooltip=tip))
+            tbl.setItem(row_i, 5, self._make_item(_fmt_int(r.err_second), tooltip=tip))
+            tbl.setItem(row_i, 6, self._make_item(_fmt_f2(r.frame_per_hour), bold=True, bg=kpi_bg))
+            tbl.setItem(row_i, 7, self._make_item(_fmt_f2(r.bbox_per_hour), bold=True, bg=kpi_bg))
+            tbl.setItem(row_i, 8, self._make_item(_fmt_f2(first_rate), bold=True, fg=t["danger"], tooltip=tip))
+            tbl.setItem(row_i, 9, self._make_item(_fmt_f2(second_rate), bold=True, fg=t["danger"], tooltip=tip))
+            tbl.setItem(row_i, 10, self._make_item(_fmt_f2(r.total_err_rate), bold=True, fg=t["danger"], tooltip=tip))
 
         delegate.set_group_bottom_rows(set())
         hdr = tbl.horizontalHeader()
@@ -2409,13 +2406,12 @@ class MainWindow(QMainWindow):
             "Work\nLoad",
             "Work\nBBOX",
             "Work\nTime",
-            "1st Insp.\nError (Fr)",
-            "2nd Insp.\nError (Fr)",
+            "First Inspection\nError (By Frame)",
+            "Second Inspection\nError (By Frame)",
             "FRAME\n/ Hour",
             "BBOX\n/ Hour",
-            "Err Rate\nBBOX (%)",
-            "Err Rate\nFrame (%)",
-            "1st Inspector\nRecall (%)",
+            "Error Rate\n(By Frame)",
+            "First Inspector\nRecall (By Frame)",
         ]
         groups = self._selected_inspector_groups()
         data_rows_cnt = sum(len(g.rows) for g in groups)
@@ -2457,13 +2453,12 @@ class MainWindow(QMainWindow):
             c_align = Qt.AlignmentFlag.AlignCenter
             tbl.setItem(start_r, 7, self._make_item(_fmt_f2(grp.frame_per_hour), c_align, True, t["danger"], bg=kpi_bg, tooltip=sum_tip))
             tbl.setItem(start_r, 8, self._make_item(_fmt_f2(grp.bbox_per_hour), c_align, True, t["danger"], bg=kpi_bg, tooltip=sum_tip))
-            tbl.setItem(start_r, 9, self._make_item(_fmt_f2(grp.err_rate_bbox), c_align, True, None, bg=kpi_bg, tooltip=sum_tip))
-            tbl.setItem(start_r, 10, self._make_item(_fmt_f2(grp.err_rate_frame), c_align, True, None, bg=kpi_bg, tooltip=sum_tip))
-            tbl.setItem(start_r, 11, self._make_item(f"{grp.first_inspector_recall:.0f}%", c_align, True, t["accent_text"], bg=kpi_bg, tooltip=sum_tip))
+            tbl.setItem(start_r, 9, self._make_item(_fmt_f2(grp.err_rate_frame), c_align, True, None, bg=kpi_bg, tooltip=sum_tip))
+            tbl.setItem(start_r, 10, self._make_item(f"{grp.first_inspector_recall:.0f}%", c_align, True, t["accent_text"], bg=kpi_bg, tooltip=sum_tip))
 
             if n > 1:
                 tbl.setSpan(start_r, 0, n, 1)
-                for c in (7, 8, 9, 10, 11):
+                for c in (7, 8, 9, 10):
                     tbl.setSpan(start_r, c, n, 1)
             cur += n
 
@@ -2491,9 +2486,8 @@ class MainWindow(QMainWindow):
             tbl.setItem(tr, 6, self._make_item(_fmt_int(tot_e2), bold=True, bg=tot_bg))
             tbl.setItem(tr, 7, self._make_item(_fmt_f2(tot_fph), Qt.AlignmentFlag.AlignCenter, True, t["danger"], bg=tot_bg))
             tbl.setItem(tr, 8, self._make_item(_fmt_f2(tot_bph), Qt.AlignmentFlag.AlignCenter, True, t["danger"], bg=tot_bg))
-            tbl.setItem(tr, 9, self._make_item(_fmt_f2(tot_er_bb), Qt.AlignmentFlag.AlignCenter, True, bg=tot_bg))
-            tbl.setItem(tr, 10, self._make_item(_fmt_f2(tot_er_fr), Qt.AlignmentFlag.AlignCenter, True, bg=tot_bg))
-            tbl.setItem(tr, 11, self._make_item(f"{tot_rec:.0f}%", Qt.AlignmentFlag.AlignCenter, True, t["accent_text"], bg=tot_bg))
+            tbl.setItem(tr, 9, self._make_item(_fmt_f2(tot_er_fr), Qt.AlignmentFlag.AlignCenter, True, bg=tot_bg))
+            tbl.setItem(tr, 10, self._make_item(f"{tot_rec:.0f}%", Qt.AlignmentFlag.AlignCenter, True, t["accent_text"], bg=tot_bg))
 
         self.del_rev.set_group_bottom_rows(group_bottoms)
         hdr = tbl.horizontalHeader()

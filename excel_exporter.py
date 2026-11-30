@@ -204,17 +204,17 @@ def _write_template2_by_annotator(wb: openpyxl.Workbook, report: ReportResult, h
     title_text = f"{report.start_date.strftime('%Y.%m.%d')} ~ {report.end_date.strftime('%Y.%m.%d')}"
 
     # Row 1: Title banner
-    ws.merge_cells("A1:L1")
+    ws.merge_cells("A1:K1")
     ws["A1"] = title_text
     ws["A1"].font = FONT_TITLE
     ws["A1"].fill = DARK_HEADER_FILL
     ws["A1"].alignment = ALIGN_CENTER
     ws.row_dimensions[1].height = 28
-    for c in range(1, 13):
+    for c in range(1, 12):
         ws.cell(1, c).fill = DARK_HEADER_FILL
         ws.cell(1, c).border = _make_border(
             left=MEDIUM_BLACK if c == 1 else THIN_BLACK,
-            right=MEDIUM_BLACK if c == 12 else THIN_BLACK,
+            right=MEDIUM_BLACK if c == 11 else THIN_BLACK,
             top=MEDIUM_BLACK,
             bottom=THIN_BLACK,
         )
@@ -225,24 +225,23 @@ def _write_template2_by_annotator(wb: openpyxl.Workbook, report: ReportResult, h
         "Work\nLoad",
         "Work\nBBOX",
         "Work Time",
-        "1st Err\n(BBOX)",
-        "2nd Err\n(BBOX)",
-        "1st Err\n(Frame)",
-        "2nd Err\n(Frame)",
+        "First\nInspection\nError (By\nFrame)",
+        "Second\nInspection\nError (By\nFrame)",
         "FRAME Per\nHour",
         "BBOX Per\nHour",
-        "Err Rate\nBBOX (%)",
-        "Err Rate\nFrame (%)",
+        "First\nInspection\nError Rate\n(By Frame)",
+        "Second\nInspection\nError Rate\n(By Frame)",
+        "Total Error\nRate (By\nFrame)",
     ]
-    ws.row_dimensions[2].height = 54
+    ws.row_dimensions[2].height = 56
     for c, h in enumerate(headers, start=1):
         cell = ws.cell(2, c, h)
         cell.font = FONT_HEADER
         cell.fill = DARK_HEADER_FILL
         cell.alignment = ALIGN_CENTER
         cell.border = _make_border(
-            left=MEDIUM_BLACK if c in (1, 9) else THIN_BLACK,
-            right=MEDIUM_BLACK if c in (8, 12) else THIN_BLACK,
+            left=MEDIUM_BLACK if c in (1, 7) else THIN_BLACK,
+            right=MEDIUM_BLACK if c in (6, 11) else THIN_BLACK,
             top=THIN_BLACK,
             bottom=MEDIUM_BLACK,
         )
@@ -256,20 +255,19 @@ def _write_template2_by_annotator(wb: openpyxl.Workbook, report: ReportResult, h
         ws.cell(r, 2, _clean_num(rdata.work_load))
         ws.cell(r, 3, _clean_num(rdata.work_bbox))
         ws.cell(r, 4, _clean_num(rdata.work_time))
-        ws.cell(r, 5, _clean_num(rdata.err_first_bbox))
-        ws.cell(r, 6, _clean_num(rdata.err_second_bbox))
-        ws.cell(r, 7, _clean_num(rdata.err_first))
-        ws.cell(r, 8, _clean_num(rdata.err_second))
+        ws.cell(r, 5, _clean_num(rdata.err_first))
+        ws.cell(r, 6, _clean_num(rdata.err_second))
 
-        ws.cell(r, 9, f"=IF(D{r}>0,B{r}/D{r},0)")
-        ws.cell(r, 10, f"=IF(D{r}>0,C{r}/D{r},0)")
-        ws.cell(r, 11, f"=IF(C{r}>0,(E{r}+F{r})/C{r}*100,0)")
-        ws.cell(r, 12, f"=IF(B{r}>0,(G{r}+H{r})/B{r}*100,0)")
+        ws.cell(r, 7, f"=IF(D{r}>0,B{r}/D{r},0)")
+        ws.cell(r, 8, f"=IF(D{r}>0,C{r}/D{r},0)")
+        ws.cell(r, 9, f"=IF(B{r}>0,E{r}/B{r}*100,0)")
+        ws.cell(r, 10, f"=IF(B{r}>0,F{r}/B{r}*100,0)")
+        ws.cell(r, 11, f"=IF(B{r}>0,(E{r}+F{r})/B{r}*100,0)")
 
-        for c in range(1, 13):
+        for c in range(1, 12):
             cell = ws.cell(r, c)
-            left_b = MEDIUM_BLACK if c in (1, 9) else THIN_GRAY
-            right_b = MEDIUM_BLACK if c in (8, 12) else THIN_GRAY
+            left_b = MEDIUM_BLACK if c in (1, 7) else THIN_GRAY
+            right_b = MEDIUM_BLACK if c in (6, 11) else THIN_GRAY
             bot_b = MEDIUM_BLACK if is_last else THIN_GRAY
             cell.border = _make_border(left=left_b, right=right_b, top=THIN_GRAY, bottom=bot_b)
 
@@ -278,22 +276,22 @@ def _write_template2_by_annotator(wb: openpyxl.Workbook, report: ReportResult, h
                 cell.alignment = ALIGN_CENTER
                 if highlight_mismatch and rdata.has_mismatch:
                     cell.fill = WARN_FILL
-            elif c in (2, 3, 4, 5, 6, 7, 8):
+            elif c in (2, 3, 4, 5, 6):
                 cell.font = FONT_REGULAR
                 cell.alignment = ALIGN_RIGHT
                 cell.number_format = "0.##" if c == 4 else "0"
                 if highlight_mismatch and rdata.has_mismatch and c in (2, 3):
                     cell.fill = WARN_FILL
-            elif c in (9, 10):
+            elif c in (7, 8):
                 cell.font = FONT_BOLD
                 cell.alignment = ALIGN_RIGHT
                 cell.number_format = "0.00"
-            elif c in (11, 12):
+            elif c in (9, 10, 11):
                 cell.font = FONT_RED
                 cell.alignment = ALIGN_RIGHT
                 cell.number_format = "0.00"
 
-    widths = [15, 11, 12, 11, 11, 11, 11, 11, 13, 13, 13, 13]
+    widths = [15, 11, 12, 11, 14, 14, 13, 13, 14, 14, 14]
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[get_column_letter(i)].width = w
     ws.freeze_panes = "B3"
