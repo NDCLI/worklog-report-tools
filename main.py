@@ -87,7 +87,7 @@ from updater import (
 
 
 APP_NAME = "Annotator & Inspector Report"
-APP_VERSION = "2.16"
+APP_VERSION = "2.17"
 
 DEFAULT_SP_WL_URL = (
     "https://hanwhaworkplace.sharepoint.com/:x:/r/sites/HVV-AILabAnnotation/"
@@ -954,7 +954,7 @@ class MainWindow(QMainWindow):
         self.rank_mode_tabs.addTab(page_rank_perf, "Hiệu suất")
 
         rank_root_lay.addWidget(self.rank_mode_tabs)
-        self.tabs.addTab(self.tab_rank, "Bảng Xếp Hạng")
+        # Hidden for now: self.tabs.addTab(self.tab_rank, "Bảng Xếp Hạng")
 
         # Tab 6: Kiểm tra dữ liệu (2 sub-tabs: Check Annotator & Check Inspector)
         self.tab_audit = QWidget()
@@ -995,7 +995,8 @@ class MainWindow(QMainWindow):
         self.chk_exp_rev = QCheckBox("Inspector")
         self.chk_exp_rev.setChecked(True)
         self.chk_exp_rank = QCheckBox("Bảng Xếp Hạng")
-        self.chk_exp_rank.setChecked(True)
+        self.chk_exp_rank.setChecked(False)
+        self.chk_exp_rank.setVisible(False)
         self.chk_exp_audit = QCheckBox("Kiểm tra dữ liệu")
         self.chk_exp_audit.setChecked(True)
         foot.addWidget(self.chk_exp_t1)
