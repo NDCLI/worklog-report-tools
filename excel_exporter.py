@@ -302,17 +302,17 @@ def _write_inspector_sheet(wb: openpyxl.Workbook, report: ReportResult, groups: 
     ws.views.sheetView[0].showGridLines = True
 
     title_text = f"{report.start_date.strftime('%Y.%m.%d')} ~ {report.end_date.strftime('%Y.%m.%d')}"
-    ws.merge_cells("A1:L1")
+    ws.merge_cells("A1:K1")
     ws["A1"] = title_text
     ws["A1"].font = FONT_TITLE
     ws["A1"].fill = DARK_HEADER_FILL
     ws["A1"].alignment = ALIGN_CENTER
     ws.row_dimensions[1].height = 28
-    for c in range(1, 13):
+    for c in range(1, 12):
         ws.cell(1, c).fill = DARK_HEADER_FILL
         ws.cell(1, c).border = _make_border(
             left=MEDIUM_BLACK if c == 1 else THIN_BLACK,
-            right=MEDIUM_BLACK if c == 12 else THIN_BLACK,
+            right=MEDIUM_BLACK if c == 11 else THIN_BLACK,
             top=MEDIUM_BLACK,
             bottom=THIN_BLACK,
         )
@@ -328,7 +328,6 @@ def _write_inspector_sheet(wb: openpyxl.Workbook, report: ReportResult, groups: 
         "FRAME Per\nHour",
         "BBOX Per\nHour",
         "Error Rate\nFrame (%)",
-        "Error Rate\nBBOX (%)",
         "First\nInspector\nRecall (By\nFrame)",
     ]
     ws.row_dimensions[2].height = 56
@@ -339,7 +338,7 @@ def _write_inspector_sheet(wb: openpyxl.Workbook, report: ReportResult, groups: 
         cell.alignment = ALIGN_CENTER
         cell.border = _make_border(
             left=MEDIUM_BLACK if c in (1, 8) else THIN_BLACK,
-            right=MEDIUM_BLACK if c in (7, 12) else THIN_BLACK,
+            right=MEDIUM_BLACK if c in (7, 11) else THIN_BLACK,
             top=THIN_BLACK,
             bottom=MEDIUM_BLACK,
         )
@@ -362,13 +361,13 @@ def _write_inspector_sheet(wb: openpyxl.Workbook, report: ReportResult, groups: 
             ws.cell(r, 6, _clean_num(rdata.err_first))
             ws.cell(r, 7, _clean_num(rdata.err_second))
 
-            for c in range(1, 13):
+            for c in range(1, 12):
                 cell = ws.cell(r, c)
                 top_b = MEDIUM_BLACK if is_first else THIN_GRAY
                 bot_b = MEDIUM_BLACK if is_last else THIN_GRAY
-                if c in (1, 8, 9, 10, 11, 12):
+                if c in (1, 8, 9, 10, 11):
                     left_b = MEDIUM_BLACK if c in (1, 8) else THIN_BLACK
-                    right_b = MEDIUM_BLACK if c in (1, 12) else THIN_BLACK
+                    right_b = MEDIUM_BLACK if c in (1, 11) else THIN_BLACK
                     cell.border = _make_border(left=left_b, right=right_b, top=top_b, bottom=bot_b)
                     if c >= 8:
                         cell.fill = ZEBRA_FILL
@@ -391,20 +390,18 @@ def _write_inspector_sheet(wb: openpyxl.Workbook, report: ReportResult, groups: 
 
         if end_r > start_r:
             ws.merge_cells(start_row=start_r, start_column=1, end_row=end_r, end_column=1)
-            for c in (8, 9, 10, 11, 12):
+            for c in (8, 9, 10, 11):
                 ws.merge_cells(start_row=start_r, start_column=c, end_row=end_r, end_column=c)
 
         c8 = ws.cell(start_r, 8, f"=IF(SUM(E{start_r}:E{end_r})>0,SUM(C{start_r}:C{end_r})/SUM(E{start_r}:E{end_r}),0)")
         c9 = ws.cell(start_r, 9, f"=IF(SUM(E{start_r}:E{end_r})>0,SUM(D{start_r}:D{end_r})/SUM(E{start_r}:E{end_r}),0)")
         c10 = ws.cell(start_r, 10, f"=IF(SUM(C{start_r}:C{end_r})>0,SUM(G{start_r}:G{end_r})/SUM(C{start_r}:C{end_r})*100,0)")
-        c11 = ws.cell(start_r, 11, round(grp.err_rate_bbox, 2))
-        c12 = ws.cell(start_r, 12, f"=IF((SUM(F{start_r}:F{end_r})+SUM(G{start_r}:G{end_r}))>0,SUM(F{start_r}:F{end_r})/(SUM(F{start_r}:F{end_r})+SUM(G{start_r}:G{end_r})),1)")
+        c11 = ws.cell(start_r, 11, f"=IF((SUM(F{start_r}:F{end_r})+SUM(G{start_r}:G{end_r}))>0,SUM(F{start_r}:F{end_r})/(SUM(F{start_r}:F{end_r})+SUM(G{start_r}:G{end_r})),1)")
         for cell_m, fmt, fnt in (
             (c8, "0.00", FONT_RED_BOLD),
             (c9, "0.00", FONT_RED_BOLD),
             (c10, "0.00", FONT_BOLD),
-            (c11, "0.00", FONT_BOLD),
-            (c12, "0%", FONT_BOLD),
+            (c11, "0%", FONT_BOLD),
         ):
             cell_m.font = fnt
             cell_m.alignment = ALIGN_CENTER
@@ -427,7 +424,7 @@ def _write_inspector_sheet(wb: openpyxl.Workbook, report: ReportResult, groups: 
             ws.cell(cur_row, c).font = FONT_BOLD
             ws.cell(cur_row, c).alignment = ALIGN_RIGHT
 
-    widths = [13, 13, 12, 12, 11, 13, 13, 13, 13, 13, 13, 14]
+    widths = [13, 13, 12, 12, 11, 13, 13, 13, 13, 13, 14]
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[get_column_letter(i)].width = w
     ws.freeze_panes = "C3"
