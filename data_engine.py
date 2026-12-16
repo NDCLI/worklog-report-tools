@@ -1,6 +1,9 @@
 import datetime
+import hashlib
 import os
+import pickle
 import re
+import tempfile
 import zipfile
 import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
@@ -8,7 +11,163 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Tuple
 
 import openpyxl
-from openpyxl.utils import get_column_letter
+from openpyxl.utils import get_column_letter, range_boundaries
+
+try:
+    from python_calamine import CalamineWorkbook as _CalamineWorkbook
+except Exception:  # pragma: no cover - optional fast Rust Excel reader
+    _CalamineWorkbook = None
+
+CACHE_SCHEMA_VERSION = "v2.19.1"
+_CELL_REF_ROW_RE = re.compile(r"^([A-Z]+)(\d+)$")
+
+
+def _clean_calamine_val(v):
+    """Normalize python-calamine cell values to match openpyxl data_only=True semantics."""
+    if v == "":
+        return None
+    return v
+
+
+def _clean_calamine_rows(raw_rows: List[list], max_col: Optional[int] = None) -> List[list]:
+    """Convert empty strings from python-calamine to None (matching openpyxl values_only=True)."""
+    if max_col is not None:
+        return [
+            [None if v == "" else v for v in r[:max_col]]
+            for r in raw_rows
+        ]
+    return [
+        [None if v == "" else v for v in r]
+        for r in raw_rows
+    ]
+
+
+def _extract_xlsx_merged_and_hyperlinks(
+    xlsx_path: str,
+) -> Tuple[
+    Dict[str, List[Tuple[int, int, int, int]]],
+    Dict[str, List[Tuple[int, int, int, int, str]]],
+]:
+    """
+    Fast XML reader for <mergeCell ref="A2:A5"/> and <hyperlink ref="C176:C177" .../> across all sheets.
+    Matches openpyxl full-DOM behavior where range hyperlinks populate empty cell values with link target/location.
+    Returns (merged_by_sheet, hyperlinks_by_sheet) with 0-based (r1, c1, r2, c2) coordinates.
+    """
+    merged_res: Dict[str, List[Tuple[int, int, int, int]]] = {}
+    hl_res: Dict[str, List[Tuple[int, int, int, int, str]]] = {}
+    ns_main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    ns_rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    try:
+        with zipfile.ZipFile(xlsx_path, "r") as z:
+            namelist = set(z.namelist())
+            wb_xml = ET.fromstring(z.read("xl/workbook.xml"))
+            wb_rels = ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))
+            rid_to_target = {rel.attrib["Id"]: rel.attrib["Target"] for rel in wb_rels}
+            for sheet_el in wb_xml.findall(f".//{{{ns_main}}}sheet"):
+                sname = sheet_el.attrib["name"]
+                rid = sheet_el.attrib.get(f"{{{ns_rel}}}id")
+                if not rid or rid not in rid_to_target:
+                    continue
+                target = rid_to_target[rid]
+                if not target.startswith("xl/"):
+                    target = "xl/" + target.lstrip("/")
+                if target not in namelist:
+                    continue
+                sroot = ET.fromstring(z.read(target))
+                ranges: List[Tuple[int, int, int, int]] = []
+                for mc in sroot.findall(f".//{{{ns_main}}}mergeCell"):
+                    ref = mc.attrib.get("ref")
+                    if ref:
+                        min_col, min_row, max_col, max_row = range_boundaries(ref)
+                        ranges.append((min_row - 1, min_col - 1, max_row - 1, max_col - 1))
+                merged_res[sname] = ranges
+
+                hl_els = sroot.findall(f".//{{{ns_main}}}hyperlink")
+                if hl_els:
+                    sheet_dir, sheet_file = target.rsplit("/", 1)
+                    rels_path = f"{sheet_dir}/_rels/{sheet_file}.rels"
+                    hl_rel_map: Dict[str, str] = {}
+                    if rels_path in namelist:
+                        for rel in ET.fromstring(z.read(rels_path)):
+                            if "Id" in rel.attrib and "Target" in rel.attrib:
+                                hl_rel_map[rel.attrib["Id"]] = rel.attrib["Target"]
+                    hls: List[Tuple[int, int, int, int, str]] = []
+                    for hl in hl_els:
+                        ref = hl.attrib.get("ref")
+                        if not ref:
+                            continue
+                        hl_rid = hl.attrib.get(f"{{{ns_rel}}}id")
+                        hl_val = (
+                            (hl_rel_map.get(hl_rid, "") if hl_rid else "")
+                            or hl.attrib.get("location", "")
+                            or hl.attrib.get("display", "")
+                        )
+                        if not hl_val:
+                            continue
+                        min_col, min_row, max_col, max_row = range_boundaries(ref)
+                        hls.append((min_row - 1, min_col - 1, max_row - 1, max_col - 1, hl_val))
+                    hl_res[sname] = hls
+    except Exception:
+        pass
+    return merged_res, hl_res
+
+
+def _parsed_cache_dir() -> str:
+    appdata = os.environ.get("APPDATA") or os.path.expanduser("~")
+    candidates = [
+        os.path.join(appdata, "WorklogReportPro", "parsed_cache"),
+        os.path.join(tempfile.gettempdir(), "WorklogReportPro_parsed_cache"),
+    ]
+    for d in candidates:
+        try:
+            os.makedirs(d, exist_ok=True)
+            return d
+        except Exception:
+            continue
+    return tempfile.gettempdir()
+
+
+def _file_cache_sig(path: str) -> Optional[Tuple[str, str, int, int]]:
+    if not path or not os.path.isfile(path):
+        return None
+    st = os.stat(path)
+    norm_p = os.path.normcase(os.path.abspath(path))
+    return (CACHE_SCHEMA_VERSION, norm_p, int(st.st_size), int(st.st_mtime_ns))
+
+
+def _cache_file_path(kind: str, key_obj) -> str:
+    digest = hashlib.blake2b(repr(key_obj).encode("utf-8"), digest_size=16).hexdigest()
+    return os.path.join(_parsed_cache_dir(), f"{kind}_{CACHE_SCHEMA_VERSION}_{digest}.pkl")
+
+
+def _read_pickle_cache(cache_path: str, expected_key):
+    try:
+        if not os.path.isfile(cache_path):
+            return None
+        with open(cache_path, "rb") as f:
+            saved_key, payload = pickle.load(f)
+        if saved_key == expected_key:
+            return payload
+    except Exception:
+        try:
+            os.remove(cache_path)
+        except Exception:
+            pass
+    return None
+
+
+def _write_pickle_cache(cache_path: str, key_obj, payload) -> None:
+    tmp_path = f"{cache_path}.{os.getpid()}.tmp"
+    try:
+        with open(tmp_path, "wb") as f:
+            pickle.dump((key_obj, payload), f, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(tmp_path, cache_path)
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
 
 
 MONTH_MAP = {
@@ -247,6 +406,8 @@ class WorklogNoteRecord:
 
 
 def _parse_int(val) -> Optional[int]:
+    if isinstance(val, bool):
+        return None
     if isinstance(val, (int, float)):
         return int(round(val))
     if isinstance(val, str):
@@ -465,8 +626,19 @@ def parse_worklog(
 
     if progress_cb:
         progress_cb(15, "Đang mở file Work_log...")
-    wb = openpyxl.load_workbook(xlsx_path, read_only=True, data_only=True)
-    sheet_names = wb.sheetnames
+
+    cwb = None
+    owb = None
+    if _CalamineWorkbook is not None:
+        try:
+            cwb = _CalamineWorkbook.from_path(xlsx_path)
+            sheet_names = list(cwb.sheet_names)
+        except Exception:
+            cwb = None
+    if cwb is None:
+        owb = openpyxl.load_workbook(xlsx_path, read_only=True, data_only=True)
+        sheet_names = list(owb.sheetnames)
+
     total_sheets = max(len(sheet_names), 1)
 
     for s_idx, sname in enumerate(sheet_names):
@@ -477,8 +649,15 @@ def parse_worklog(
         if sname.strip().upper() in SKIP_NON_DATA_WORKLOG_SHEETS:
             continue
 
-        ws = wb[sname]
-        rows = list(ws.iter_rows(values_only=True))
+        ann_key = normalize_annotator_key(sname)
+        if ann_key in INACTIVE_ANNOTATOR_KEYS:
+            continue
+
+        if cwb is not None:
+            rows = _clean_calamine_rows(cwb.get_sheet_by_name(sname).to_python(skip_empty_area=False))
+        else:
+            ws = owb[sname]
+            rows = list(ws.iter_rows(values_only=True))
         if len(rows) < 5:
             continue
 
@@ -487,7 +666,7 @@ def parse_worklog(
         for idx, r in enumerate(rows[:45]):
             if month_r is None and any(str(v).strip().lower() in MONTH_MAP for v in r if v is not None):
                 month_r = idx
-            if date_r is None and len(r) > 4 and str(r[4]).strip().lower() == "job":
+            if date_r is None and len(r) > 4 and r[4] is not None and str(r[4]).strip().lower() == "job":
                 date_r = idx
 
         # Fallback date row search: row with >= 10 date values in cols >= 8
@@ -505,9 +684,10 @@ def parse_worklog(
         if not col_dates:
             continue
 
-        ann_key = normalize_annotator_key(sname)
+        col_letters = {c_i: get_column_letter(c_i + 1) for c_i in col_dates}
         ann_disp = display_annotator_name(sname)
         c_map = comments_by_sheet.get(sname, {})
+        is_first_reviewer = ann_key in FIRST_REVIEWER_KEYS
 
         # Accumulate per (date, task)
         agg: Dict[Tuple[datetime.date, str], WorklogDailyRecord] = {}
@@ -539,7 +719,7 @@ def parse_worklog(
                 for c_i, dt in col_dates.items():
                     if c_i < len(r):
                         v = r[c_i]
-                        if isinstance(v, (int, float)) and v > 0:
+                        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
                             get_rec(dt, task_name).work_time += float(v)
 
         # 2. Read Task rows below date_r (Frames + Notes for BBOX + Start/End Frame blocks)
@@ -551,7 +731,7 @@ def parse_worklog(
             if not mode or any(kw in mode for kw in SUBROW_KEYWORDS):
                 continue
             # Keep _REW tasks ONLY for the 7 First Reviewers; skip any _REW summary row on a Worker sheet
-            if mode.endswith("_REW") and ann_key not in FIRST_REVIEWER_KEYS:
+            if mode.endswith("_REW") and not is_first_reviewer:
                 continue
 
             # Job Name (col E), Job ID (col F) and paired start_frame / end_frame sub-rows directly below r_i
@@ -561,35 +741,38 @@ def parse_worklog(
             start_row, end_row = None, None
             for off in (1, 2, 3):
                 if r_i + off < len(rows):
-                    sub_m = str(rows[r_i + off][1] or "").strip().upper()
+                    sub_r = rows[r_i + off]
+                    sub_m = str(sub_r[1] if len(sub_r) > 1 and sub_r[1] is not None else "").strip().upper()
                     if "START" in sub_m:
-                        start_row = rows[r_i + off]
+                        start_row = sub_r
                     elif "END" in sub_m:
-                        end_row = rows[r_i + off]
+                        end_row = sub_r
 
+            row_num_1 = r_i + 1
+            r_len = len(r)
             for c_i, dt in col_dates.items():
-                v = r[c_i] if c_i < len(r) else None
-                frames_val = float(v) if isinstance(v, (int, float)) and v > 0 else 0.0
-                ref = f"{get_column_letter(c_i + 1)}{r_i + 1}"
-                note_txt = c_map.get(ref, "")
+                v = r[c_i] if c_i < r_len else None
+                frames_val = float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else 0.0
+                if frames_val <= 0:
+                    continue
+                ref = f"{col_letters[c_i]}{row_num_1}"
+                note_txt = c_map.get(ref, "") if c_map else ""
                 bbox_val = 0
 
-                if frames_val > 0:
-                    rec = get_rec(dt, mode)
-                    rec.frames += frames_val
-                    if ref not in rec.cell_refs:
-                        rec.cell_refs.append(ref)
+                rec = get_rec(dt, mode)
+                rec.frames += frames_val
+                if ref not in rec.cell_refs:
+                    rec.cell_refs.append(ref)
 
                 # Only count Note BBOX on cells that actually have frames > 0 (ignores stale notes on cleared cells)
-                if note_txt and frames_val > 0:
+                if note_txt:
                     parsed_bb, _ = parse_box_from_note(note_txt)
                     if parsed_bb is not None and parsed_bb > 0:
                         bbox_val = parsed_bb
-                        rec = get_rec(dt, mode)
                         rec.bbox += bbox_val
                         if ref not in rec.cell_refs:
                             rec.cell_refs.append(ref)
-                    target_notes = rev_notes if ann_key in FIRST_REVIEWER_KEYS else note_records
+                    target_notes = rev_notes if is_first_reviewer else note_records
                     target_notes.append(WorklogNoteRecord(
                         annotator_key=ann_key,
                         annotator_display=ann_disp,
@@ -602,31 +785,31 @@ def parse_worklog(
                         raw_note=note_txt,
                     ))
 
-                if frames_val > 0:
-                    sf = _parse_int(start_row[c_i]) if (start_row is not None and c_i < len(start_row)) else None
-                    ef = _parse_int(end_row[c_i]) if (end_row is not None and c_i < len(end_row)) else None
-                    target_blocks = rev_blocks if ann_key in FIRST_REVIEWER_KEYS else block_records
-                    target_blocks.append(WorklogBlockRecord(
-                        annotator_key=ann_key,
-                        annotator_display=ann_disp,
-                        sheet_name=sname,
-                        date=dt,
-                        task=mode,
-                        job_id=job_id_str,
-                        start_frame=sf,
-                        end_frame=ef,
-                        frames=frames_val,
-                        bbox=bbox_val,
-                        cell_ref=ref,
-                        job_name=job_name_str,
-                    ))
+                sf = _parse_int(start_row[c_i]) if (start_row is not None and c_i < len(start_row)) else None
+                ef = _parse_int(end_row[c_i]) if (end_row is not None and c_i < len(end_row)) else None
+                target_blocks = rev_blocks if is_first_reviewer else block_records
+                target_blocks.append(WorklogBlockRecord(
+                    annotator_key=ann_key,
+                    annotator_display=ann_disp,
+                    sheet_name=sname,
+                    date=dt,
+                    task=mode,
+                    job_id=job_id_str,
+                    start_frame=sf,
+                    end_frame=ef,
+                    frames=frames_val,
+                    bbox=bbox_val,
+                    cell_ref=ref,
+                    job_name=job_name_str,
+                ))
 
-        if ann_key in FIRST_REVIEWER_KEYS:
+        if is_first_reviewer:
             rev_daily.extend(agg.values())
         else:
             daily_records.extend(agg.values())
 
-    wb.close()
+    if owb is not None:
+        owb.close()
     return daily_records, block_records, note_records, warnings, rev_daily, rev_blocks, rev_notes
 
 
@@ -640,8 +823,19 @@ def parse_rework(xlsx_path: str, progress_cb=None) -> Tuple[List[ReworkRecord], 
 
     if progress_cb:
         progress_cb(68, "Đang mở file Inspection & Rework...")
-    wb = openpyxl.load_workbook(xlsx_path, read_only=True, data_only=True)
-    sheet_names = wb.sheetnames
+
+    cwb = None
+    owb = None
+    if _CalamineWorkbook is not None:
+        try:
+            cwb = _CalamineWorkbook.from_path(xlsx_path)
+            sheet_names = list(cwb.sheet_names)
+        except Exception:
+            cwb = None
+    if cwb is None:
+        owb = openpyxl.load_workbook(xlsx_path, read_only=True, data_only=True)
+        sheet_names = list(owb.sheetnames)
+
     total_sheets = max(len(sheet_names), 1)
 
     for s_idx, sname in enumerate(sheet_names):
@@ -653,8 +847,11 @@ def parse_rework(xlsx_path: str, progress_cb=None) -> Tuple[List[ReworkRecord], 
         if s_up.startswith("EXAMPLE") or s_up in SKIP_REWORK_SHEETS:
             continue
 
-        ws = wb[sname]
-        rows = list(ws.iter_rows(min_row=1, max_col=26, values_only=True))
+        if cwb is not None:
+            rows = _clean_calamine_rows(cwb.get_sheet_by_name(sname).to_python(skip_empty_area=False), max_col=26)
+        else:
+            ws = owb[sname]
+            rows = list(ws.iter_rows(min_row=1, max_col=26, values_only=True))
         if len(rows) < 2:
             continue
 
@@ -690,6 +887,12 @@ def parse_rework(xlsx_path: str, progress_cb=None) -> Tuple[List[ReworkRecord], 
         col_date_v = find_col(["DATE OF SECONDARY REVIEW"], ["SECONDARY REVIEW"], 21, exclude=["REVIEWER"])
 
         c_map = comments_by_sheet.get(sname, {})
+        notes_by_row: Dict[int, List[str]] = defaultdict(list)
+        for ref, txt in c_map.items():
+            m_ref = _CELL_REF_ROW_RE.match(ref)
+            if m_ref:
+                notes_by_row[int(m_ref.group(2))].append(f"{ref}: {txt}")
+
         data_rows = rows[1:]
         n_rows = len(data_rows)
 
@@ -697,7 +900,7 @@ def parse_rework(xlsx_path: str, progress_cb=None) -> Tuple[List[ReworkRecord], 
             return row[idx] if idx < len(row) else None
 
         def num(v) -> float:
-            return float(v) if isinstance(v, (int, float)) else 0.0
+            return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
 
         for i, r in enumerate(data_rows):
             # ONLY read the first (main) row of each block where WORKING FRAME START and END are present.
@@ -738,16 +941,16 @@ def parse_rework(xlsx_path: str, progress_cb=None) -> Tuple[List[ReworkRecord], 
                     sub_task = cell(data_rows[j], col_task)
                     if sub_task and str(sub_task).strip():
                         task_raw = sub_task
-                rnum = j + 2
-                prefix_matches = [f"{ref}: {txt}" for ref, txt in c_map.items() if re.fullmatch(rf"[A-Z]+{rnum}", ref)]
-                block_notes.extend(prefix_matches)
+                if notes_by_row:
+                    rnum = j + 2
+                    if rnum in notes_by_row:
+                        block_notes.extend(notes_by_row[rnum])
                 j += 1
 
             url_str = str(cell(r, col_url) or "").strip()
             job_id_str = _extract_job_id(url_str)
             base_task = normalize_task(task_raw)
             insp_str = str(cell(r, col_insp) or "").strip()
-            insp_key = normalize_annotator_key(insp_str)
             e1_fr = num(cell(r, col_err1))
             e1_bb = num(cell(r, col_err1_b))
             e2_fr = num(cell(r, col_err2))
@@ -778,7 +981,8 @@ def parse_rework(xlsx_path: str, progress_cb=None) -> Tuple[List[ReworkRecord], 
                 end_frame=ef_val,
             ))
 
-    wb.close()
+    if owb is not None:
+        owb.close()
     return records, warnings
 
 
@@ -881,29 +1085,90 @@ def parse_distribution(xlsx_path: str, progress_cb=None) -> Tuple[List[Distribut
     if progress_cb:
         progress_cb(92, "Đang đọc Distribution Sheet (check ID Job & Name)...")
 
-    wb = openpyxl.load_workbook(xlsx_path, read_only=False, data_only=True)
-    for sname in wb.sheetnames:
-        ws = wb[sname]
-        max_r = ws.max_row or 0
-        max_c = min(ws.max_column or 0, 20)
+    cwb = None
+    owb = None
+    xml_merged_by_sheet, xml_hl_by_sheet = _extract_xlsx_merged_and_hyperlinks(xlsx_path)
+    if _CalamineWorkbook is not None:
+        try:
+            cwb = _CalamineWorkbook.from_path(xlsx_path)
+            sheet_names = list(cwb.sheet_names)
+        except Exception:
+            cwb = None
+    if cwb is None:
+        owb = openpyxl.load_workbook(xlsx_path, read_only=True, data_only=True)
+        sheet_names = list(owb.sheetnames)
+
+    for sname in sheet_names:
+        if cwb is not None:
+            sh = cwb.get_sheet_by_name(sname)
+            raw_rows = sh.to_python(skip_empty_area=False)
+            merged_0based = [(r1, c1, r2, c2) for (r1, c1), (r2, c2) in (sh.merged_cell_ranges or [])]
+            if not merged_0based and sname in xml_merged_by_sheet:
+                merged_0based = xml_merged_by_sheet[sname]
+        else:
+            ws = owb[sname]
+            raw_rows = [list(r) for r in ws.iter_rows(min_row=1, max_col=20, values_only=True)]
+            merged_0based = xml_merged_by_sheet.get(sname, [])
+        hl_0based = xml_hl_by_sheet.get(sname, [])
+
+        max_r = len(raw_rows)
+        raw_max_c = max((len(r) for r in raw_rows), default=0)
+        for _r1, _c1, r2, c2 in merged_0based:
+            if r2 + 1 > max_r:
+                max_r = r2 + 1
+            if c2 + 1 > raw_max_c:
+                raw_max_c = c2 + 1
+        for _r1, _c1, r2, c2, _hv in hl_0based:
+            if r2 + 1 > max_r:
+                max_r = r2 + 1
+            if c2 + 1 > raw_max_c:
+                raw_max_c = c2 + 1
+        max_c = min(raw_max_c, 20)
         if max_r < 2 or max_c < 2:
             continue
 
-        # Build exact value grid with merged cells expanded
-        grid: List[List[object]] = [
-            [ws.cell(r, c).value for c in range(1, max_c + 1)]
-            for r in range(1, max_r + 1)
-        ]
-        for rng in ws.merged_cells.ranges:
-            if rng.min_col > max_c:
+        # Build exact value grid with hyperlinks & merged cells expanded (0-based indices)
+        grid: List[List[object]] = []
+        for r_idx in range(max_r):
+            if r_idx < len(raw_rows):
+                src_r = raw_rows[r_idx]
+                row_vals = [
+                    (_clean_calamine_val(src_r[c_idx]) if c_idx < len(src_r) else None)
+                    for c_idx in range(max_c)
+                ]
+            else:
+                row_vals = [None] * max_c
+            grid.append(row_vals)
+
+        merged_interior: set = set()
+        for r1, c1, r2, c2 in merged_0based:
+            end_r = min(r2 + 1, max_r)
+            end_c = min(c2 + 1, max_c)
+            for rr in range(r1, end_r):
+                for cc in range(c1, end_c):
+                    if rr != r1 or cc != c1:
+                        merged_interior.add((rr, cc))
+
+        for r1, c1, r2, c2, hl_val in hl_0based:
+            if c1 >= max_c or r1 >= max_r:
                 continue
-            top_val = grid[rng.min_row - 1][rng.min_col - 1]
+            end_r = min(r2 + 1, max_r)
+            end_c = min(c2 + 1, max_c)
+            for rr in range(r1, end_r):
+                for cc in range(c1, end_c):
+                    if (rr, cc) not in merged_interior and grid[rr][cc] is None:
+                        grid[rr][cc] = hl_val
+
+        for r1, c1, r2, c2 in merged_0based:
+            if c1 >= max_c or r1 >= max_r:
+                continue
+            top_val = grid[r1][c1]
             if top_val is None:
                 continue
-            end_r = min(rng.max_row, max_r)
-            end_c = min(rng.max_col, max_c)
-            for rr in range(rng.min_row - 1, end_r):
-                for cc in range(rng.min_col - 1, end_c):
+            end_r = min(r2 + 1, max_r)
+            end_c = min(c2 + 1, max_c)
+            for rr in range(r1, end_r):
+                for cc in range(c1, end_c):
                     if grid[rr][cc] is None:
                         grid[rr][cc] = top_val
 
@@ -1028,7 +1293,8 @@ def parse_distribution(xlsx_path: str, progress_cb=None) -> Tuple[List[Distribut
                         f"{rec.reviewer_raw}; {reviewer_raw}" if rec.reviewer_raw else reviewer_raw
                     )
 
-    wb.close()
+    if owb is not None:
+        owb.close()
     return records, warnings
 
 
@@ -1037,7 +1303,26 @@ def load_dataset(
     rework_path: str,
     progress_cb=None,
     distribution_path: str = "",
+    use_cache: bool = True,
 ) -> LoadedDataset:
+    wl_sig = _file_cache_sig(worklog_path) if worklog_path else None
+    rw_sig = _file_cache_sig(rework_path) if rework_path else None
+    dist_exists = bool(distribution_path and os.path.isfile(distribution_path))
+    dist_sig = _file_cache_sig(distribution_path) if dist_exists else None
+
+    full_cache_key = (CACHE_SCHEMA_VERSION, wl_sig, rw_sig, dist_sig)
+    full_cache_path = _cache_file_path("dataset", full_cache_key)
+
+    if use_cache and (wl_sig is not None or rw_sig is not None):
+        cached_ds = _read_pickle_cache(full_cache_path, full_cache_key)
+        if isinstance(cached_ds, LoadedDataset):
+            cached_ds.worklog_path = worklog_path
+            cached_ds.rework_path = rework_path
+            cached_ds.distribution_path = distribution_path
+            if progress_cb:
+                progress_cb(100, "Hoàn tất tải dữ liệu (từ bộ nhớ đệm)!")
+            return cached_ds
+
     ds = LoadedDataset(
         worklog_path=worklog_path,
         rework_path=rework_path,
@@ -1045,7 +1330,17 @@ def load_dataset(
     )
 
     if worklog_path:
-        wl_daily, wl_blocks, wl_notes, wl_warn, rev_daily, rev_blocks, rev_notes = parse_worklog(worklog_path, progress_cb=progress_cb)
+        wl_parsed = None
+        wl_cache_path = _cache_file_path("wl", wl_sig) if (use_cache and wl_sig is not None) else ""
+        if wl_cache_path:
+            wl_parsed = _read_pickle_cache(wl_cache_path, wl_sig)
+            if wl_parsed is not None and progress_cb:
+                progress_cb(60, "Đã nạp nhanh Work_log từ bộ nhớ đệm...")
+        if wl_parsed is None:
+            wl_parsed = parse_worklog(worklog_path, progress_cb=progress_cb)
+            if wl_cache_path:
+                _write_pickle_cache(wl_cache_path, wl_sig, wl_parsed)
+        wl_daily, wl_blocks, wl_notes, wl_warn, rev_daily, rev_blocks, rev_notes = wl_parsed
         ds.worklog_daily = wl_daily
         ds.worklog_blocks = wl_blocks
         ds.worklog_notes = wl_notes
@@ -1055,13 +1350,31 @@ def load_dataset(
         ds.warnings.extend(wl_warn)
 
     if rework_path:
-        rw_recs, rw_warn = parse_rework(rework_path, progress_cb=progress_cb)
+        rw_parsed = None
+        rw_cache_path = _cache_file_path("rw", rw_sig) if (use_cache and rw_sig is not None) else ""
+        if rw_cache_path:
+            rw_parsed = _read_pickle_cache(rw_cache_path, rw_sig)
+            if rw_parsed is not None and progress_cb:
+                progress_cb(90, "Đã nạp nhanh Inspection & Rework từ bộ nhớ đệm...")
+        if rw_parsed is None:
+            rw_parsed = parse_rework(rework_path, progress_cb=progress_cb)
+            if rw_cache_path:
+                _write_pickle_cache(rw_cache_path, rw_sig, rw_parsed)
+        rw_recs, rw_warn = rw_parsed
         ds.rework_records = rw_recs
         ds.warnings.extend(rw_warn)
 
-    if distribution_path and os.path.isfile(distribution_path):
+    if dist_exists:
         try:
-            dist_jobs, dist_warn = parse_distribution(distribution_path, progress_cb=progress_cb)
+            dist_parsed = None
+            dist_cache_path = _cache_file_path("dist", dist_sig) if (use_cache and dist_sig is not None) else ""
+            if dist_cache_path:
+                dist_parsed = _read_pickle_cache(dist_cache_path, dist_sig)
+            if dist_parsed is None:
+                dist_parsed = parse_distribution(distribution_path, progress_cb=progress_cb)
+                if dist_cache_path:
+                    _write_pickle_cache(dist_cache_path, dist_sig, dist_parsed)
+            dist_jobs, dist_warn = dist_parsed
             ds.distribution_jobs = dist_jobs
             ds.warnings.extend(dist_warn)
         except Exception as exc:
@@ -1118,6 +1431,9 @@ def load_dataset(
 
     ds.annotators = dict(sorted(ann_map.items(), key=lambda kv: kv[1]))
     ds.tasks = sorted(task_set)
+
+    if use_cache and (wl_sig is not None or rw_sig is not None):
+        _write_pickle_cache(full_cache_path, full_cache_key, ds)
 
     if progress_cb:
         progress_cb(100, "Hoàn tất tải dữ liệu!")

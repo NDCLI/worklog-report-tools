@@ -87,7 +87,7 @@ from updater import (
 
 
 APP_NAME = "Annotator & Inspector Report"
-APP_VERSION = "2.18"
+APP_VERSION = "2.19"
 
 DEFAULT_SP_WL_URL = (
     "https://hanwhaworkplace.sharepoint.com/:x:/r/sites/HVV-AILabAnnotation/"
@@ -494,6 +494,10 @@ class MainWindow(QMainWindow):
         self._period_report: Optional[ReportResult] = None
         self._linked_audit_key: Optional[Tuple[str, str]] = None
         self.loader_thread: Optional[LoaderThread] = None
+        self._sp_dl_thread: Optional[SharePointDownloadThread] = None
+        self._sp_sync_background = False
+        self._load_is_startup = False
+        self._load_preserve_filters = False
         self.update_check_thread: Optional[UpdateCheckThread] = None
         self.latest_release: Optional[ReleaseInfo] = None
         self._update_check_silent = True
@@ -520,6 +524,7 @@ class MainWindow(QMainWindow):
         frame.moveCenter(work_area.center())
         self.move(frame.topLeft())
 
+        QTimer.singleShot(0, self._startup_auto_load)
         QTimer.singleShot(1500, lambda: self.check_for_updates(silent=True))
 
     # ------------------------------------------------------------------
@@ -1154,7 +1159,7 @@ class MainWindow(QMainWindow):
         self.w_btn_load = QPushButton("▶ Nạp dữ liệu && Vào báo cáo")
         self.w_btn_load.setObjectName("PrimaryBtn")
         self.w_btn_load.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.w_btn_load.clicked.connect(self.start_load_data)
+        self.w_btn_load.clicked.connect(lambda _c=False: self.start_load_data())
         loc_btns.addWidget(self.w_btn_load, 1)
         loc_lay.addLayout(loc_btns)
         cards_wrap.addWidget(loc_card)
@@ -1234,6 +1239,7 @@ class MainWindow(QMainWindow):
         if od_dist:
             self.card_dist.set_path(od_dist, is_dark)
             self.w_card_dist.set_path(od_dist, is_dark)
+        self.settings["source_type"] = "onedrive"
         self._save_current_settings()
         self.toast.show_toast("✓ Đã tìm thấy file trong OneDrive Sync. Bấm 'Nạp dữ liệu' để mở.", "success")
 
@@ -1401,6 +1407,7 @@ class MainWindow(QMainWindow):
                 self.w_card_wl.set_path(p, is_dark)
                 changed = True
         if changed:
+            self.settings["source_type"] = "local"
             self._save_current_settings()
             self.start_load_data()
             event.acceptProposedAction()
@@ -1444,8 +1451,9 @@ class MainWindow(QMainWindow):
             self._render_template1(self.current_report)
             self._render_template2(self.current_report)
             self._render_inspector_tab()
-            self._render_ranking_tables(self.current_report)
-            self._render_performance_tables(self.current_report)
+            if self.tab_rank.parent() is not None:
+                self._render_ranking_tables(self.current_report)
+                self._render_performance_tables(self.current_report)
             self._render_audit_table(self.current_report)
             self._render_reviewer_audit_table(self.current_report)
 
@@ -1465,6 +1473,21 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # FILE DISCOVERY & LOADING
     # ------------------------------------------------------------------
+    def _is_sp_cache_path(self, path: str) -> bool:
+        if not path:
+            return False
+        sp_dir = os.path.normcase(os.path.abspath(_sp_cache_dir()))
+        norm_p = os.path.normcase(os.path.abspath(path))
+        return norm_p == sp_dir or norm_p.startswith(sp_dir + os.sep)
+
+    def _is_using_sharepoint_source(self) -> bool:
+        if self.settings.get("source_type") == "sharepoint":
+            return True
+        return any(
+            self._is_sp_cache_path(p)
+            for p in (self.card_wl.path(), self.card_rw.path(), self.card_dist.path())
+        )
+
     def _restore_files_only(self):
         base = _app_base_dir()
         parent = os.path.dirname(base)
@@ -1473,24 +1496,60 @@ class MainWindow(QMainWindow):
         od_wl, od_rw, od_dist = _find_default_files(od_dirs)
         local_wl, local_rw, local_dist = _find_default_files([base, parent, os.getcwd()])
 
+        sp_dir = _sp_cache_dir()
+        sp_wl = os.path.join(sp_dir, "Work_log_SharePoint.xlsx")
+        sp_rw = os.path.join(sp_dir, "Inspection_And_Rework_SharePoint.xlsx")
+        sp_dist = os.path.join(sp_dir, "Distribution_Sheet_SharePoint.xlsx")
+        sp_wl_ok = sp_wl if os.path.isfile(sp_wl) else ""
+        sp_rw_ok = sp_rw if os.path.isfile(sp_rw) else ""
+        sp_dist_ok = sp_dist if os.path.isfile(sp_dist) else ""
+
         saved_wl = self.settings.get("worklog_path", "")
         saved_rw = self.settings.get("rework_path", "")
         saved_dist = self.settings.get("dist_path", "")
+        saved_wl_ok = saved_wl if (saved_wl and os.path.isfile(saved_wl)) else ""
+        saved_rw_ok = saved_rw if (saved_rw and os.path.isfile(saved_rw)) else ""
+        saved_dist_ok = saved_dist if (saved_dist and os.path.isfile(saved_dist)) else ""
 
-        if od_wl:
-            wl = saved_wl if (saved_wl and os.path.isfile(saved_wl) and "onedrive" in saved_wl.lower()) else od_wl
-        else:
-            wl = saved_wl if (saved_wl and os.path.isfile(saved_wl)) else local_wl
+        source_type = self.settings.get("source_type", "")
 
-        if od_rw:
-            rw = saved_rw if (saved_rw and os.path.isfile(saved_rw) and "onedrive" in saved_rw.lower()) else od_rw
+        # Upgrade migration from v2.18 (when source_type was not persisted yet):
+        # Earlier _restore_files_only could overwrite saved sp_cache paths with OneDrive paths.
+        if not source_type:
+            prefer_sp_upgrade = False
+            if has_saved_sp_session(sp_dir) and sp_wl_ok:
+                if self._is_sp_cache_path(saved_wl) or not saved_wl_ok:
+                    prefer_sp_upgrade = True
+                else:
+                    try:
+                        prefer_sp_upgrade = os.path.getmtime(sp_wl_ok) >= os.path.getmtime(saved_wl_ok)
+                    except OSError:
+                        prefer_sp_upgrade = False
+            if prefer_sp_upgrade:
+                wl = sp_wl_ok or saved_wl_ok or od_wl or local_wl
+                rw = sp_rw_ok or saved_rw_ok or od_rw or local_rw
+                dist_p = sp_dist_ok or saved_dist_ok or od_dist or local_dist
+                source_type = "sharepoint"
+            else:
+                wl = saved_wl_ok or sp_wl_ok or od_wl or local_wl
+                rw = saved_rw_ok or sp_rw_ok or od_rw or local_rw
+                dist_p = saved_dist_ok or sp_dist_ok or od_dist or local_dist
+                if any(self._is_sp_cache_path(p) for p in (wl, rw, dist_p)):
+                    source_type = "sharepoint"
+                elif any("onedrive" in (p or "").lower() for p in (wl, rw, dist_p)):
+                    source_type = "onedrive"
+                elif wl or rw:
+                    source_type = "local"
         else:
-            rw = saved_rw if (saved_rw and os.path.isfile(saved_rw)) else local_rw
+            # Never overwrite valid user-saved file paths with OneDrive defaults
+            wl = saved_wl_ok or (sp_wl_ok if source_type == "sharepoint" else "") or od_wl or sp_wl_ok or local_wl
+            rw = saved_rw_ok or (sp_rw_ok if source_type == "sharepoint" else "") or od_rw or sp_rw_ok or local_rw
+            dist_p = saved_dist_ok or (sp_dist_ok if source_type == "sharepoint" else "") or od_dist or sp_dist_ok or local_dist
+            if any(self._is_sp_cache_path(p) for p in (wl, rw, dist_p)):
+                source_type = "sharepoint"
 
-        if od_dist:
-            dist_p = saved_dist if (saved_dist and os.path.isfile(saved_dist) and "onedrive" in saved_dist.lower()) else od_dist
-        else:
-            dist_p = saved_dist if (saved_dist and os.path.isfile(saved_dist)) else local_dist
+        if source_type:
+            self.settings["source_type"] = source_type
 
         is_dark = self.theme["name"] == "dark"
         self.card_wl.set_path(wl, is_dark)
@@ -1500,6 +1559,22 @@ class MainWindow(QMainWindow):
         self.w_card_rw.set_path(rw, is_dark)
         self.w_card_dist.set_path(dist_p, is_dark)
         self._save_current_settings()
+
+    def _startup_auto_load(self):
+        wl = self.card_wl.path()
+        rw = self.card_rw.path()
+        has_local_wl = bool(wl and os.path.isfile(wl))
+        has_local_rw = bool(rw and os.path.isfile(rw))
+        if has_local_wl or has_local_rw:
+            self._show_main_workspace()
+            self.start_load_data(is_startup=True)
+            return
+
+        sp_wl_url = (self.settings.get("sp_wl_url") or DEFAULT_SP_WL_URL).strip()
+        sp_rw_url = (self.settings.get("sp_rw_url") or DEFAULT_SP_RW_URL).strip()
+        sp_dist_url = (self.settings.get("sp_dist_url") or DEFAULT_SP_DIST_URL).strip()
+        if has_saved_sp_session(_sp_cache_dir()) and (sp_wl_url or sp_rw_url):
+            self._start_sharepoint_sync(sp_wl_url, sp_rw_url, sp_dist_url, background=False)
 
     def open_sharepoint_dialog(self):
         dlg = SharePointDialog(self.settings, self)
@@ -1512,33 +1587,65 @@ class MainWindow(QMainWindow):
         self._save_current_settings()
         self._refresh_welcome_sp_auth()
         if res == QDialog.DialogCode.Accepted and dlg.sync_requested:
-            self._start_sharepoint_sync(vals["sp_wl_url"], vals["sp_rw_url"], vals["sp_dist_url"])
+            self._start_sharepoint_sync(vals["sp_wl_url"], vals["sp_rw_url"], vals["sp_dist_url"], background=False)
 
-    def _start_sharepoint_sync(self, wl_url: str, rw_url: str, dist_url: str = "", _retried: bool = False):
+    def _start_sharepoint_sync(
+        self,
+        wl_url: str,
+        rw_url: str,
+        dist_url: str = "",
+        _retried: bool = False,
+        background: bool = False,
+    ):
+        if self._sp_dl_thread is not None and self._sp_dl_thread.isRunning():
+            return
+
+        is_bg = bool(background and self.dataset is not None)
+        self._sp_sync_background = is_bg
         self._pending_sp_urls = (wl_url, rw_url, dist_url, _retried)
+
         self.btn_sharepoint.setEnabled(False)
-        self.btn_reload.setEnabled(False)
         self.w_btn_sp_sync.setEnabled(False)
-        self.w_btn_load.setEnabled(False)
+        if not is_bg:
+            self.btn_reload.setEnabled(False)
+            self.w_btn_load.setEnabled(False)
+            self.w_lbl_status.setText("Đang kết nối SharePoint...")
+            self.status_bar.showMessage("Đang kết nối SharePoint...")
+        else:
+            self.status_bar.showMessage("☁ Đang kiểm tra cập nhật dữ liệu SharePoint ngầm...")
+
         self.progress.setVisible(True)
         self.progress.setValue(8)
-        self.w_lbl_status.setText("Đang kết nối SharePoint...")
-        self.status_bar.showMessage("Đang kết nối SharePoint...")
 
         self._sp_dl_thread = SharePointDownloadThread(wl_url, rw_url, _sp_cache_dir(), dist_url=dist_url)
-        self._sp_dl_thread.progress.connect(self._on_load_progress)
+        self._sp_dl_thread.progress.connect(self._on_sp_sync_progress)
         self._sp_dl_thread.finished_ok.connect(lambda wl_p, rw_p, dist_p: self._on_sp_sync_done(wl_p, rw_p, dist_p, "SharePoint"))
         self._sp_dl_thread.need_login.connect(self._on_sp_need_login)
         self._sp_dl_thread.failed.connect(self._on_sp_sync_fail)
         self._sp_dl_thread.start()
 
+    def _on_sp_sync_progress(self, pct: int, msg: str):
+        self.progress.setValue(pct)
+        if self._sp_sync_background and self.dataset is not None:
+            self.status_bar.showMessage(f"☁ SharePoint (ngầm): {msg}")
+        else:
+            self.w_lbl_status.setText(msg)
+            self.status_bar.showMessage(msg)
+
     def _on_sp_need_login(self):
+        is_bg = bool(self._sp_sync_background and self.dataset is not None)
+        self._sp_sync_background = False
         self.btn_sharepoint.setEnabled(True)
         self.btn_reload.setEnabled(True)
         self.w_btn_sp_sync.setEnabled(True)
         self.w_btn_load.setEnabled(True)
         self.progress.setVisible(False)
         self.w_lbl_status.setText("")
+        if is_bg:
+            warn_msg = "⚠ Chưa đồng bộ được SharePoint ngầm (đang hiển thị bản cache). Bấm SharePoint để đăng nhập/tải lại."
+            self.status_bar.showMessage(warn_msg)
+            self.toast.show_toast(warn_msg, "warn", 5000)
+            return
         wl_url, rw_url, dist_url, retried = getattr(self, "_pending_sp_urls", ("", "", "", False))
         if retried:
             QMessageBox.warning(self, "Chưa đăng nhập SharePoint", "Không xác thực được phiên SharePoint. Vui lòng thử đăng nhập lại.")
@@ -1547,9 +1654,13 @@ class MainWindow(QMainWindow):
         res = dlg.exec()
         self._refresh_welcome_sp_auth()
         if res == QDialog.DialogCode.Accepted:
-            self._start_sharepoint_sync(wl_url, rw_url, dist_url, _retried=True)
+            self._start_sharepoint_sync(wl_url, rw_url, dist_url, _retried=True, background=False)
 
     def _on_sp_sync_done(self, wl_path: str, rw_path: str, dist_path: str, user: str):
+        is_bg = bool(self._sp_sync_background and self.dataset is not None)
+        any_updated = bool(getattr(self._sp_dl_thread, "any_updated", True))
+        self._sp_sync_background = False
+
         self.btn_sharepoint.setEnabled(True)
         self.btn_reload.setEnabled(True)
         self.w_btn_sp_sync.setEnabled(True)
@@ -1564,17 +1675,38 @@ class MainWindow(QMainWindow):
         if dist_path:
             self.card_dist.set_path(dist_path, is_dark)
             self.w_card_dist.set_path(dist_path, is_dark)
+        self.settings["source_type"] = "sharepoint"
         self._save_current_settings()
-        self.toast.show_toast(f"✓ Đã tải từ {user}, đang phân tích dữ liệu...", "success", 3500)
-        self.start_load_data()
+
+        if is_bg and not any_updated:
+            self.progress.setVisible(False)
+            self.w_lbl_status.setText("")
+            msg = "✓ Dữ liệu SharePoint đã là bản mới nhất"
+            self.status_bar.showMessage(msg)
+            self.toast.show_toast(msg, "success", 3000)
+            return
+
+        if is_bg:
+            self.toast.show_toast("☁ Phát hiện dữ liệu SharePoint mới, đang cập nhật báo cáo...", "info", 3000)
+            self.start_load_data(preserve_filters=True)
+        else:
+            self.toast.show_toast(f"✓ Đã tải từ {user}, đang phân tích dữ liệu...", "success", 3500)
+            self.start_load_data(preserve_filters=(self.dataset is not None))
 
     def _on_sp_sync_fail(self, err: str):
+        is_bg = bool(self._sp_sync_background and self.dataset is not None)
+        self._sp_sync_background = False
         self.btn_sharepoint.setEnabled(True)
         self.btn_reload.setEnabled(True)
         self.w_btn_sp_sync.setEnabled(True)
         self.w_btn_load.setEnabled(True)
         self.progress.setVisible(False)
         self.w_lbl_status.setText("")
+        if is_bg:
+            warn_msg = "⚠ Chưa đồng bộ được SharePoint ngầm (đang hiển thị bản cache). Bấm SharePoint để đăng nhập/tải lại."
+            self.status_bar.showMessage(warn_msg)
+            self.toast.show_toast(warn_msg, "warn", 5000)
+            return
         self.status_bar.showMessage("Lỗi tải dữ liệu từ SharePoint!")
         QMessageBox.critical(self, "Lỗi SharePoint", err)
 
@@ -1603,6 +1735,7 @@ class MainWindow(QMainWindow):
         if od_dist:
             self.card_dist.set_path(od_dist, is_dark)
             self.w_card_dist.set_path(od_dist, is_dark)
+        self.settings["source_type"] = "onedrive"
         self._save_current_settings()
         self.toast.show_toast("☁ Đã chuyển sang nguồn OneDrive Sync!", "info")
         self.start_load_data()
@@ -1642,6 +1775,7 @@ class MainWindow(QMainWindow):
         else:
             self.card_rw.set_path(path, is_dark)
             self.w_card_rw.set_path(path, is_dark)
+        self.settings["source_type"] = "local"
         self._save_current_settings()
 
     def _set_file_and_reload(self, kind: str, path: str):
@@ -1649,34 +1783,39 @@ class MainWindow(QMainWindow):
         self.start_load_data()
 
     def reload_data(self):
-        """Reload data: if currently using SharePoint-synced files, re-download fresh copies from SharePoint first."""
-        wl = self.card_wl.path()
-        rw = self.card_rw.path()
-        dist_p = self.card_dist.path()
-        sp_dir = os.path.normcase(os.path.abspath(_sp_cache_dir()))
-        using_sp = any(
-            p and os.path.normcase(os.path.abspath(p)).startswith(sp_dir)
-            for p in (wl, rw, dist_p)
-        )
+        """Reload data: if currently using SharePoint-synced files, sync fresh copies from SharePoint first."""
+        using_sp = self._is_using_sharepoint_source()
         sp_wl_url = (self.settings.get("sp_wl_url") or DEFAULT_SP_WL_URL).strip()
         sp_rw_url = (self.settings.get("sp_rw_url") or DEFAULT_SP_RW_URL).strip()
         sp_dist_url = (self.settings.get("sp_dist_url") or DEFAULT_SP_DIST_URL).strip()
         if using_sp and (sp_wl_url or sp_rw_url):
-            self._start_sharepoint_sync(sp_wl_url, sp_rw_url, sp_dist_url)
+            self._start_sharepoint_sync(
+                sp_wl_url,
+                sp_rw_url,
+                sp_dist_url,
+                background=(self.dataset is not None),
+            )
             return
-        self.start_load_data()
+        self.start_load_data(preserve_filters=(self.dataset is not None))
 
-    def start_load_data(self):
+    def start_load_data(self, is_startup: bool = False, preserve_filters: bool = False):
         wl = self.card_wl.path()
         rw = self.card_rw.path()
         dist_p = self.card_dist.path()
         if not wl and not rw:
-            self.toast.show_toast("Vui lòng chọn hoặc kéo thả file Excel trước!", "warn")
+            if not is_startup:
+                self.toast.show_toast("Vui lòng chọn hoặc kéo thả file Excel trước!", "warn")
             return
         if wl and not os.path.isfile(wl):
+            if is_startup:
+                self._show_welcome_page()
+                return
             QMessageBox.warning(self, "Không tìm thấy file", f"File Work Log không tồn tại:\n{wl}")
             return
         if rw and not os.path.isfile(rw):
+            if is_startup:
+                self._show_welcome_page()
+                return
             QMessageBox.warning(self, "Không tìm thấy file", f"File Review không tồn tại:\n{rw}")
             return
         if dist_p and not os.path.isfile(dist_p):
@@ -1685,8 +1824,13 @@ class MainWindow(QMainWindow):
         if self.loader_thread and self.loader_thread.isRunning():
             return
 
-        self.btn_reload.setEnabled(False)
-        self.btn_export.setEnabled(False)
+        self._load_is_startup = bool(is_startup)
+        self._load_preserve_filters = bool(preserve_filters and self.dataset is not None)
+
+        is_bg_reload = self._load_preserve_filters
+        if not is_bg_reload:
+            self.btn_reload.setEnabled(False)
+            self.btn_export.setEnabled(False)
         self.w_btn_load.setEnabled(False)
         self.w_btn_sp_sync.setEnabled(False)
         self.progress.setVisible(True)
@@ -1705,17 +1849,51 @@ class MainWindow(QMainWindow):
         self.w_lbl_status.setText(msg)
         self.status_bar.showMessage(msg)
 
+    def _capture_filter_state(self) -> dict:
+        unchecked_tasks = set()
+        for i in range(self.list_tasks.count()):
+            it = self.list_tasks.item(i)
+            if it.checkState() != Qt.CheckState.Checked:
+                unchecked_tasks.add(it.data(Qt.ItemDataRole.UserRole))
+
+        unchecked_anns = set()
+        for i in range(self.list_anns.count()):
+            it = self.list_anns.item(i)
+            if it.checkState() != Qt.CheckState.Checked:
+                unchecked_anns.add(it.data(Qt.ItemDataRole.UserRole))
+
+        unchecked_inspectors = set()
+        for i in range(self.list_inspectors.count()):
+            it = self.list_inspectors.item(i)
+            if it.checkState() != Qt.CheckState.Checked:
+                unchecked_inspectors.add(it.data(Qt.ItemDataRole.UserRole))
+
+        return {
+            "dt_start": self.dt_start.date(),
+            "dt_end": self.dt_end.date(),
+            "week_month": self.cb_week_month.currentData(),
+            "isolated_annotator": self._isolated_annotator,
+            "unchecked_tasks": unchecked_tasks,
+            "unchecked_anns": unchecked_anns,
+            "unchecked_inspectors": unchecked_inspectors,
+        }
+
     def _on_load_done(self, ds: LoadedDataset):
+        was_startup = self._load_is_startup
+        preserve = bool(self._load_preserve_filters and self.dataset is not None)
+        saved_filters = self._capture_filter_state() if preserve else None
+        self._load_is_startup = False
+        self._load_preserve_filters = False
+
         self.dataset = ds
         self.btn_reload.setEnabled(True)
         self.btn_export.setEnabled(True)
         self.w_btn_load.setEnabled(True)
-        self.w_btn_sp_sync.setEnabled(True)
+        if not (self._sp_dl_thread and self._sp_dl_thread.isRunning()):
+            self.w_btn_sp_sync.setEnabled(True)
         self.progress.setVisible(False)
         self.w_lbl_status.setText("")
         self._show_main_workspace()
-        self._isolated_annotator = None
-        self.isolate_banner.setVisible(False)
 
         # Build TASK & Annotator lists
         self._updating_filters = True
@@ -1724,11 +1902,12 @@ class MainWindow(QMainWindow):
             "OD": 0, "SSEG": 1, "PFE": 2, "ANPR": 3,
             "OD_REW": 10, "SSEG_REW": 11, "PFE_REW": 12, "ANPR_REW": 13,
         }
+        unchecked_tasks = saved_filters["unchecked_tasks"] if saved_filters else set()
         for t in sorted(ds.tasks, key=lambda x: (1 if x.endswith("_REW") else 0, task_priority.get(x, 99), x)):
             it = QListWidgetItem(t)
             it.setData(Qt.ItemDataRole.UserRole, t)
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            it.setCheckState(Qt.CheckState.Checked)
+            it.setCheckState(Qt.CheckState.Unchecked if t in unchecked_tasks else Qt.CheckState.Checked)
             self.list_tasks.addItem(it)
 
         inspector_keys = {normalize_annotator_key(rec.inspector) for rec in ds.rework_records} & FIRST_REVIEWER_KEYS
@@ -1737,10 +1916,49 @@ class MainWindow(QMainWindow):
         }
         self._populate_people_list(self.list_anns, ds.annotators, self.ed_search.text())
         self._populate_people_list(self.list_inspectors, inspector_names, self.ed_inspector_search.text())
+
+        if saved_filters:
+            iso_key = saved_filters["isolated_annotator"]
+            if iso_key and iso_key in ds.annotators:
+                self._isolated_annotator = iso_key
+                self.lbl_isolate.setText(f"Đang xem riêng 1 người: {ds.annotators[iso_key]}")
+                self.isolate_banner.setVisible(self.tabs.currentWidget() is not self.tbl_rev)
+                for i in range(self.list_anns.count()):
+                    it = self.list_anns.item(i)
+                    it.setCheckState(
+                        Qt.CheckState.Checked if it.data(Qt.ItemDataRole.UserRole) == iso_key else Qt.CheckState.Unchecked
+                    )
+            else:
+                self._isolated_annotator = None
+                self.isolate_banner.setVisible(False)
+                unchecked_anns = saved_filters["unchecked_anns"]
+                for i in range(self.list_anns.count()):
+                    it = self.list_anns.item(i)
+                    if it.data(Qt.ItemDataRole.UserRole) in unchecked_anns:
+                        it.setCheckState(Qt.CheckState.Unchecked)
+
+            unchecked_insps = saved_filters["unchecked_inspectors"]
+            for i in range(self.list_inspectors.count()):
+                it = self.list_inspectors.item(i)
+                if it.data(Qt.ItemDataRole.UserRole) in unchecked_insps:
+                    it.setCheckState(Qt.CheckState.Unchecked)
+        else:
+            self._isolated_annotator = None
+            self.isolate_banner.setVisible(False)
+
         self._updating_filters = False
 
-        # Auto-select latest complete Mon-Sun week
-        if ds.max_date:
+        if saved_filters:
+            self.dt_start.blockSignals(True)
+            self.dt_end.blockSignals(True)
+            self.dt_start.setDate(saved_filters["dt_start"])
+            self.dt_end.setDate(saved_filters["dt_end"])
+            self.dt_start.blockSignals(False)
+            self.dt_end.blockSignals(False)
+            self._populate_week_months(select_ym=saved_filters["week_month"])
+            self._sync_period_button_states()
+        elif ds.max_date:
+            # Auto-select latest complete Mon-Sun week
             ref = ds.max_date
             mon = ref - datetime.timedelta(days=ref.weekday())
             if ref.weekday() < 6:
@@ -1761,7 +1979,17 @@ class MainWindow(QMainWindow):
         self.toast.show_toast(msg, "success")
         self.refresh_report()
 
+        if was_startup and self._is_using_sharepoint_source():
+            sp_wl_url = (self.settings.get("sp_wl_url") or DEFAULT_SP_WL_URL).strip()
+            sp_rw_url = (self.settings.get("sp_rw_url") or DEFAULT_SP_RW_URL).strip()
+            sp_dist_url = (self.settings.get("sp_dist_url") or DEFAULT_SP_DIST_URL).strip()
+            if (sp_wl_url or sp_rw_url) and has_saved_sp_session(_sp_cache_dir()):
+                self._start_sharepoint_sync(sp_wl_url, sp_rw_url, sp_dist_url, background=True)
+
     def _on_load_fail(self, err: str):
+        was_startup = self._load_is_startup
+        self._load_is_startup = False
+        self._load_preserve_filters = False
         self.btn_reload.setEnabled(True)
         self.btn_export.setEnabled(True)
         self.w_btn_load.setEnabled(True)
@@ -1769,6 +1997,8 @@ class MainWindow(QMainWindow):
         self.progress.setVisible(False)
         self.w_lbl_status.setText("")
         self.status_bar.showMessage("Lỗi khi nạp file Excel!")
+        if was_startup and self.dataset is None:
+            self._show_welcome_page()
         QMessageBox.critical(self, "Lỗi đọc file Excel", f"Không thể đọc file:\n{err}")
 
     # ------------------------------------------------------------------
@@ -2081,22 +2311,27 @@ class MainWindow(QMainWindow):
                 item.setText(f"{display}   ({_fmt_int(frames)} fr)" if frames > 0 else display)
         self._updating_filters = False
 
-        # Compute filtered report
-        self.current_report = build_report(
-            self.dataset,
-            start_date=s_d,
-            end_date=e_d,
-            selected_annotators=self._get_checked_annotators(),
-            selected_tasks=selected_tasks,
-            source_mode=src,
-        )
+        # Compute filtered report (reuse rep_period_all when all annotators are checked)
+        checked_anns = self._get_checked_annotators()
+        if checked_anns == set(self.dataset.annotators.keys()):
+            self.current_report = rep_period_all
+        else:
+            self.current_report = build_report(
+                self.dataset,
+                start_date=s_d,
+                end_date=e_d,
+                selected_annotators=checked_anns,
+                selected_tasks=selected_tasks,
+                source_mode=src,
+            )
         self.lbl_period_badge.setText(f"Kỳ báo cáo: {s_d.strftime('%Y.%m.%d')} ~ {e_d.strftime('%Y.%m.%d')}")
 
         self._render_template1(self.current_report)
         self._render_template2(self.current_report)
         self._render_inspector_tab()
-        self._render_ranking_tables(self.current_report)
-        self._render_performance_tables(self.current_report)
+        if self.tab_rank.parent() is not None:
+            self._render_ranking_tables(self.current_report)
+            self._render_performance_tables(self.current_report)
         self._linked_audit_key = None
         self._render_audit_table(self.current_report)
         self._render_reviewer_audit_table(self.current_report)
@@ -3122,6 +3357,12 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         dlg.exec()
+
+    def closeEvent(self, event):
+        for th in (self.loader_thread, self._sp_dl_thread, self.update_check_thread):
+            if th is not None and th.isRunning():
+                th.wait(3000)
+        super().closeEvent(event)
 
 
 def _apply_windows_taskbar_icon(win: QMainWindow, icon_path: str):
