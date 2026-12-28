@@ -21,7 +21,7 @@ class TestChild {
 
 function Start-Process {
     param([string]$FilePath, [string]$WorkingDirectory, [switch]$PassThru)
-    if ($FilePath -ne $env:REPORT_EXE -or $WorkingDirectory -ne $script:caseDir) { throw 'Bad launch path' }
+    if ($FilePath -ne $env:REPORT_EXE -or $WorkingDirectory -ne $script:caseDir) { throw "Bad launch path $FilePath or $WorkingDirectory (expected $script:caseDir)" }
     $script:launches += [IO.File]::ReadAllText($FilePath)
     if ($PassThru) {
         if ($script:scenario -eq 'launch-error') { throw 'Simulated launch error' }
@@ -42,19 +42,20 @@ foreach ($scenario in @('healthy','user-close','bad-hash','replace-error','launc
     $env:REPORT_SHA = (Get-FileHash -LiteralPath $env:REPORT_TMP).Hash
     if ($scenario -eq 'bad-hash') { $env:REPORT_SHA = 'bad' }
     if ($scenario -eq 'replace-error') {
-        # Force File.Replace to fail by making the source unavailable after validation.
+        # Leave the staged file intact but point the backup into a missing directory.
         function Get-FileHash {
             param([string]$LiteralPath, [string]$Algorithm)
             $result = Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $LiteralPath -Algorithm $Algorithm
             if ($LiteralPath -ne $env:REPORT_TMP) { throw 'Bad test target' }
-            [IO.File]::Delete($LiteralPath)
+            $script:backup = Join-Path $script:caseDir 'absent/backup.old'
             return $result
         }
     }
     $launches = @()
     $delays = 0
     $failure = $null
-    try { & $updater } catch { $failure = $_ }
+    # Dot-source so launch doubles and the updater share the same test script scope.
+    try { . $updater } catch { $failure = $_ }
     if ($scenario -eq 'replace-error') {
         Remove-Item -LiteralPath Function:\Get-FileHash
         if ($delays -ne 29) { throw "Expected 30 replace attempts, got $delays retry delays. $failure" }
