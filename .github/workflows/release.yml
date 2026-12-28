@@ -1,0 +1,89 @@
+name: Portable release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version tag (e.g. v3.0.0-rc.1)
+        type: string
+        required: true
+      prerelease:
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  build-and-release:
+    needs: test
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      PREVIEW: ${{ inputs.prerelease || contains(inputs.tag || github.ref_name, '-') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: src-ui/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check tag, version and source
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $cargo = (cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json).packages |
+            Where-Object name -eq 'report-tools'
+          if ($version -ne $cargo.version -or $env:TAG -cnotmatch '^v(\d+\.\d+\.\d+)(-rc\.[1-9]\d*)?$' -or $Matches[1] -ne $version) {
+            throw 'Tag base version and Tauri versions must match'
+          }
+          if ($env:PREVIEW -ne 'true') {
+            git merge-base --is-ancestor HEAD origin/main
+            if ($LASTEXITCODE) { throw 'Stable releases must be on main' }
+          }
+          $existing = git tag --list $env:TAG
+          if ($existing -and (git rev-list -1 $env:TAG) -ne $env:GITHUB_SHA) { throw 'Tag points elsewhere' }
+      - run: npm ci && npm run build
+        working-directory: src-ui
+      - run: cargo build --locked --manifest-path src-tauri/Cargo.toml --release --features tauri/custom-protocol
+      - name: Check portable binary and write checksum
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path release-artifacts | Out-Null
+          $exe = 'release-artifacts/ReportTools.exe'
+          Copy-Item target/release/ReportTools.exe $exe
+          $bytes = [IO.File]::ReadAllBytes((Resolve-Path $exe))
+          if ($bytes.Length -lt 2 -or $bytes[0] -ne 77 -or $bytes[1] -ne 90) { throw 'Missing MZ header' }
+          Write-Output "Portable size $($bytes.Length) bytes"
+          if ($bytes.Length -ge 25MB) { throw 'Portable binary exceeds limit' }
+          if ($bytes.Length -gt 14MB) { Write-Warning 'Above target size' }
+          $process = Start-Process -FilePath $exe -ArgumentList '--self-check' -WindowStyle Hidden -PassThru
+          if (!$process.WaitForExit(60000) -or $process.ExitCode -ne 0) { throw 'Self-check failed' }
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  ReportTools.exe" | Set-Content "$exe.sha256" -Encoding ascii
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release-artifacts/ReportTools.exe
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          target_commitish: ${{ github.sha }}
+          prerelease: ${{ env.PREVIEW == 'true' }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            release-artifacts/ReportTools.exe
+            release-artifacts/ReportTools.exe.sha256
