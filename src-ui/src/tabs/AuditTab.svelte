@@ -15,6 +15,8 @@
     .sort((a,b)=>a.person.localeCompare(b.person)||a.task.localeCompare(b.task)));
   let selected=$derived(visible.find(r=>id(r)===key)??visible.find(r=>r.person===focusPerson&&(!focusTask||r.task===focusTask))??visible[0]);
   let details=$derived(selected?.diffs.filter(d=>active==="all"||d.kind.startsWith(active))??[]);
+  function bad(r:Entry){return r.diffs.filter(d=>d.kind==="mismatch").length}
+  function names(d:Diff){return "inspector" in d?[d.inspector,d.annotator]:[d.annotator,d.inspectors.join(", ")]}
   function mode(flag:boolean){inspector=flag;active="all";key=""}
   $effect(()=>{
     if(selected)document.querySelector(".master tr.selected")?.scrollIntoView({block:"nearest"});
@@ -22,12 +24,12 @@
 </script>
 <div class="audit-controls row">
   <div class="segmented">
-    <button class:active={!inspector} onclick={()=>mode(false)}>Annotator</button>
-    <button class:active={inspector} onclick={()=>mode(true)}>Inspector</button>
+    <button class={{"active":!inspector}} onclick={()=>mode(false)}>Annotator</button>
+    <button class={{"active":inspector}} onclick={()=>mode(true)}>Inspector</button>
   </div>
   <div class="spacer"></div>
   {#each options as [value,text]}
-    <button class:active={active===value} onclick={()=>{active=value;key=""}}>{text}</button>
+    <button class={{"active":active===value}} onclick={()=>{active=value;key=""}}>{text}</button>
   {/each}
 </div>
 <div class="split audit">
@@ -35,12 +37,10 @@
     <table>
       <thead><tr><th>{inspector?"Inspector":"Annotator"}</th><th>Task liên quan</th><th>Trạng thái</th><th>Cần xử lý</th></tr></thead>
       <tbody>{#each visible as r}
-        {@const state=status(r.diffs)}
-        {@const bad=r.diffs.filter(d=>d.kind==="mismatch").length}
-        <tr class:selected={r===selected} onclick={()=>key=id(r)}>
+        <tr class={{"selected":r===selected}} onclick={()=>key=id(r)}>
           <td class="name"><button class="link" onclick={()=>key=id(r)}>{r.person}</button></td><td class="name">{r.task}</td>
-          <td class="center"><span class={"badge "+state}>{state==="ok"?"✓ Khớp":state==="mismatch"?"⚠ Không khớp":r.diffs.every(missing)?"⏳ Chưa nhập BBOX":"⏳ Chưa có data"}</span></td>
-          <td class="center">{[bad?bad+" không khớp":"",r.diffs.length>bad?(r.diffs.length-bad)+" chờ bổ sung":""].filter(Boolean).join(" · ")||"—"}</td>
+          <td class="center"><span class={"badge "+status(r.diffs)}>{status(r.diffs)==="ok"?"✓ Khớp":status(r.diffs)==="mismatch"?"⚠ Không khớp":r.diffs.every(missing)?"⏳ Chưa nhập BBOX":"⏳ Chưa có data"}</span></td>
+          <td class="center">{[bad(r)?bad(r)+" không khớp":"",r.diffs.length>bad(r)?(r.diffs.length-bad(r))+" chờ bổ sung":""].filter(Boolean).join(" · ")||"—"}</td>
         </tr>
       {/each}</tbody>
     </table>
@@ -55,9 +55,8 @@
         <th>Work Log<br/>Frame / BBOX</th><th>Review<br/>Frame / BBOX</th><th>{inspector?"WL Annotator":"Chênh"}<br/>Frame / BBOX</th><th>Nguyên nhân</th>
       </tr></thead>
       <tbody>{#each details as d}
-        {@const names="inspector" in d?[d.inspector,d.annotator]:[d.annotator,d.inspectors.join(", ")]}
-        <tr class:warn={d.kind==="mismatch"}>
-          <td><span class={"badge "+status([d])}>{badge(d)}</span></td><td>{names[0]}</td><td>{names[1]||"—"}</td>
+        <tr class={{"warn":d.kind==="mismatch"}}>
+          <td><span class={"badge "+status([d])}>{badge(d)}</span></td><td>{names(d)[0]}</td><td>{names(d)[1]||"—"}</td>
           <td>{d.date}</td><td>{d.rw_date||"—"}</td><td>{d.task}</td><td>{d.job_id||"—"}</td><td>{range(d)}</td>
           <td title={d.wl_cells}>{num(d.wl_frames)} / {num(d.wl_bbox)}</td><td title={d.rw_rows}>{num(d.rw_frames)} / {num(d.rw_bbox)}</td>
           {#if "ann_frames" in d}<td title={d.ann_cells}>{num(d.ann_frames)} / {num(d.ann_bbox)}</td>

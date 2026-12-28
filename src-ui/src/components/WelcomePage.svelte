@@ -10,7 +10,7 @@
     <div class="intro"><small>ANNOTATOR & INSPECTOR REPORT</small><h1>Nguồn dữ liệu</h1></div>
     <section class="surface">
       <div class="row"><h2><Icon name="cloud" size={20}/>SharePoint</h2><div class="spacer"></div>
-        <span class="connection" class:connected={!!host}>{host||"Chưa đăng nhập"}</span>
+        <span class={["connection",{connected:!!host}]}>{host||"Chưa đăng nhập"}</span>
         <button disabled={busy} onclick={()=>action(host?"logout":"login")}>{host?"Đăng xuất":"Đăng nhập"}</button>
       </div>
       {#each labels as label,i}

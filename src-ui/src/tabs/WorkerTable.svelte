@@ -14,7 +14,7 @@
     <tbody>
       {#each groups as g}
         {#each g.rows as a,i}
-          <tr class:break-row={byTask&&i===0} class:warn={highlight&&status(a.daily_diffs)==="mismatch"}
+          <tr class={{"break-row":byTask&&i===0,warn:highlight&&status(a.daily_diffs)==="mismatch"}}
             ondblclick={()=>drill(false,a.annotator,byTask?a.task:undefined)} title="Nhấp đúp để kiểm tra dữ liệu">
             {#if byTask&&i===0}<td class="group" rowspan={g.rows.length}>{g.task}</td>{/if}
             <td class="name">{a.annotator}</td>

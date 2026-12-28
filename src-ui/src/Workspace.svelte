@@ -36,7 +36,7 @@
   let dialog=$state(""), update=$state.raw<Update|null>(null);
   let busy=$derived(!!working);
   let ready=$derived(workspace&&!!report&&!busy&&!preparing);
-  let area:HTMLDivElement;
+  let area=$state<HTMLDivElement>();
   let lastTable:HTMLTableElement|null=null;
   let timer:number, revision=0, generation=0, loginSync=false;
   let queue=Promise.resolve();
@@ -125,6 +125,7 @@
     if(source==="sharepoint")await sync(true);else await load([...paths],source,true);
   }
   async function copy(){
+    if(!area)return;
     const table=lastTable?.isConnected?lastTable:
       area.querySelector<HTMLTableElement>(".detail table:has(tbody tr)")||area.querySelector<HTMLTableElement>("table");
     if(!table?.tBodies[0]?.rows.length){toast("Không có dữ liệu để sao chép.",true);return}
@@ -238,9 +239,9 @@
       <section class="content">
         <nav>
           {#each tabs as name,i}
-            <button class:current={tab===i} onclick={()=>select(i)}>{name}</button>
+            <button class={{"current":tab===i}} onclick={()=>select(i)}>{name}</button>
           {/each}
-          {#if showRanking}<button class:current={tab===4} onclick={()=>select(4)}>Bảng xếp hạng</button>{/if}
+          {#if showRanking}<button class={{"current":tab===4}} onclick={()=>select(4)}>Bảng xếp hạng</button>{/if}
           <div class="spacer"></div>
           <small>{q.start} → {q.end}</small>
         </nav>
@@ -264,7 +265,7 @@
     </footer>
   {:else if workspace}<p class="loading">Đang mở báo cáo…</p>
   {:else}<WelcomePage bind:links bind:paths {host} {hover} {busy} {action} {pick}/>{/if}
-  {#if busy||background||preparing}<div class="progress"><div class:rolling={!progress} style:width={(progress||35)+"%"}></div></div>{/if}
+  {#if busy||background||preparing}<div class="progress"><div class={{"rolling":!progress}} style:width={(progress||35)+"%"}></div></div>{/if}
   {#if dialog==="export"}<ExportDialog save={exportFile} close={()=>dialog=""}/>
   {:else if dialog==="update"&&update}<UpdateDialog {update} apply={()=>action("update")} close={()=>dialog=""}/>{/if}
   <Toast {message} {error}/>

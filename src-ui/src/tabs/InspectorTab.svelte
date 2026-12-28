@@ -12,7 +12,7 @@
     <tbody>
       {#each report.inspector_groups as g}
         {#each g.rows as a,i}
-          <tr class:break-row={i===0} ondblclick={()=>drill(true,g.inspector)} title="Nhấp đúp để kiểm tra Inspector">
+          <tr class={{"break-row":i===0}} ondblclick={()=>drill(true,g.inspector)} title="Nhấp đúp để kiểm tra Inspector">
             {#if i===0}<td class="group" rowspan={g.rows.length}>{g.inspector}</td>{/if}
             <td class="name">{a.annotator}</td>
             {#each [a.work_load,a.work_bbox,a.work_time,a.err_first,a.err_second] as v}<td>{num(v)}</td>{/each}
