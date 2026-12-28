@@ -9,4 +9,4 @@
   {:else}
     <main><h1>Annotator &amp; Inspector Report</h1></main>
   {/if}
-{:catch e}<p>{String(e)}</p>{/await>
+{:catch e}<p>{String(e)}</p>{/await}
