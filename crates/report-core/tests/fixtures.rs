@@ -194,6 +194,42 @@ fn live_formulas_and_sheet_selection() {
         assert!(read("xl/worksheets/sheet2.xml").contains(r#"topLeftCell="B3""#));
         assert!(read("xl/worksheets/sheet3.xml").contains(r#"ref="K3:K4""#));
         let styles = read("xl/styles.xml");
+        // Follow each anchor's style to its border, independently of style IDs.
+        let border_for = |sheet: &str, addr: &str| {
+            let marker = format!(r#"<c r="{addr}" s=""#);
+            let index = |tail: &str| tail.split('"').next().unwrap().parse::<usize>().unwrap();
+            let style = index(sheet.split_once(&marker).unwrap().1);
+            let xf = styles
+                .split_once("<cellXfs ")
+                .unwrap()
+                .1
+                .split("<xf ")
+                .nth(style + 1)
+                .unwrap();
+            let border = index(xf.split_once("borderId=\"").unwrap().1);
+            styles
+                .split("<border>")
+                .nth(border + 1)
+                .unwrap()
+                .split("</border>")
+                .next()
+                .unwrap()
+                .to_string()
+        };
+        let inspector = read("xl/worksheets/sheet3.xml");
+        for (xml, addr) in [
+            (&task, "A3"),
+            (&task, "N3"),
+            (&task, "O3"),
+            (&inspector, "A3"),
+            (&inspector, "K3"),
+        ] {
+            let border = border_for(xml, addr);
+            assert!(
+                border.contains(r#"<bottom style="thin"><color rgb="FFBFBFBF""#),
+                "{addr} {border}"
+            );
+        }
         for expected in [
             "Times New Roman",
             "Segoe UI",

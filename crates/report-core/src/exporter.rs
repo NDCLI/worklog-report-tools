@@ -82,12 +82,18 @@ fn title(s: &mut Worksheet, r: u32, n: u16, t: &str) -> X {
             dark()
                 .set_font_size(12)
                 .set_border_top(FormatBorder::Medium)
-                .set_border_left(FormatBorder::Medium)
-                .set_border_right(FormatBorder::Medium),
+                .set_border_left(FormatBorder::Medium),
             28,
         ),
     };
     s.merge_range(r, 0, r, n - 1, t, &f)?;
+    if matches!(s.name().as_str(), "Task" | "Annotator" | "Inspector") {
+        let edge = dark().set_border_top(FormatBorder::Medium);
+        for col in 1..n - 1 {
+            s.write_blank(r, col, &edge)?;
+        }
+        s.write_blank(r, n - 1, &edge.set_border_right(FormatBorder::Medium))?;
+    }
     s.set_row_height(r, height)?;
     Ok(())
 }
@@ -164,9 +170,19 @@ fn header(s: &mut Worksheet, r: u32, h: &[&str]) -> X {
     }
     Ok(())
 }
+// In v2.20 openpyxl copies the first row's lower edge to the entire
+// merged region. Only single-row groups have a medium black lower edge.
+fn group_border(f: Format, first: u32, last: u32) -> Format {
+    if first == last {
+        f
+    } else {
+        f.set_border_bottom(FormatBorder::Thin)
+            .set_border_bottom_color(0xBFBFBF)
+    }
+}
 fn group(s: &mut Worksheet, a: u32, z: u32, c: u16, t: &str, f: &Format) -> X {
     let f = if c == 0 || c == 13 {
-        f.clone().set_border(FormatBorder::Medium)
+        group_border(f.clone().set_border(FormatBorder::Medium), a, z)
     } else {
         f.clone()
     };
@@ -342,6 +358,7 @@ fn summary(s: &mut Worksheet, start: u32, end: u32, inspector: bool) -> X {
             true,
             true,
         );
+        fmt = group_border(fmt, start, end);
         group(s, start, end, col, "", &fmt)?;
         formula(s, start, col, expr, &fmt)?;
     }
