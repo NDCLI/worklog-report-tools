@@ -66,3 +66,24 @@ jobs:
           path: target/release/dump_report.exe
           if-no-files-found: error
           retention-days: 5
+      - name: Compile portable integration check
+        if: github.event_name == 'push' && github.ref == 'refs/heads/rust-v3' && contains(github.event.head_commit.message, '[desktop-check]')
+        run: |
+          cargo build --locked --manifest-path src-tauri/Cargo.toml --release --features tauri/custom-protocol
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $exe = 'target/release/ReportTools.exe'
+          $p = Start-Process -FilePath $exe -ArgumentList '--self-check' -WindowStyle Hidden -PassThru
+          if (!$p.WaitForExit(60000) -or $p.ExitCode -ne 0) { throw 'Portable smoke check failed' }
+          $bytes = (Get-Item $exe).Length
+          Write-Host "Integration build $bytes bytes"
+          if ($bytes -ge 25MB) { throw 'Unexpected size' }
+          (Get-FileHash $exe -Algorithm SHA256).Hash | Set-Content "$exe.sha256" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/rust-v3' && contains(github.event.head_commit.message, '[desktop-check]')
+        with:
+          name: desktop-check
+          path: |
+            target/release/ReportTools.exe
+            target/release/ReportTools.exe.sha256
+          if-no-files-found: error
+          retention-days: 5
