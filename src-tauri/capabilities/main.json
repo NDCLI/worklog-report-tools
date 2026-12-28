@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "Local report window events",
+  "windows": ["main"],
+  "permissions": ["core:event:default"]
+}

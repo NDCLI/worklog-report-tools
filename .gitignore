@@ -17,3 +17,16 @@ worklog_report_settings.json
 *.xlsx
 *.xls
 *.csv
+
+# Rust / Tauri / Svelte
+/target/
+/src-tauri/gen/
+node_modules/
+/release-artifacts/
+*.xlsm
+*.xlsb
+sp_cache/
+parsed_cache_rs/
+.env*
+*.local
+/tests/output/

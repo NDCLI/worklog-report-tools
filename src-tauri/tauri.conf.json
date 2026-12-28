@@ -1,0 +1,20 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Annotator & Inspector Report",
+  "version": "3.0.0",
+  "identifier": "com.ndcli.worklogreportpro",
+  "build": {
+    "beforeDevCommand": "npm --prefix ../src-ui run dev",
+    "beforeBuildCommand": "npm --prefix ../src-ui run build",
+    "devUrl": "http://localhost:1420",
+    "frontendDist": "../src-ui/dist"
+  },
+  "app": {
+    "windows": [{
+      "label": "main", "title": "Annotator & Inspector Report",
+      "width": 1340, "height": 850, "minWidth": 960, "minHeight": 600
+    }],
+    "security": { "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'" }
+  },
+  "bundle": { "active": false, "icon": ["app_icon.ico"] }
+}
