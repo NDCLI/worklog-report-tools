@@ -82,7 +82,8 @@ fn part(z: &mut ZipArchive<File>, name: &str) -> Result<String> {
         Err(ZipError::FileNotFound) => {}
         Err(e) => return Err(e.into()),
     }
-    Ok(data)
+    // XML 1.0 end-of-line handling, before unescaping character references.
+    Ok(data.replace("\r\n", "\n").replace('\r', "\n"))
 }
 fn tags(xml: &str, mut visit: impl FnMut(&[u8], &BytesStart<'_>)) -> Result<()> {
     let mut rd = Reader::from_str(xml);

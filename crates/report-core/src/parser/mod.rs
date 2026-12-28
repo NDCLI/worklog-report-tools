@@ -23,7 +23,7 @@ fn size(g: &Grid) -> (usize, usize) {
 fn text(v: &Data) -> String {
     match v {
         Data::Empty | Data::Error(_) => String::new(),
-        _ => v.to_string().trim().into(),
+        _ => v.to_string().trim().replace("\r\n", "\n"),
     }
 }
 fn num(v: &Data) -> f64 {

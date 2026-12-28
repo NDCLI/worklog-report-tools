@@ -10,6 +10,8 @@ import math
 import os
 from pathlib import Path
 import subprocess
+import shutil
+import tempfile
 import sys
 import types
 
@@ -80,6 +82,13 @@ def main():
         paths = [settings[k] for k in ("worklog_path", "rework_path", "dist_path")]
     if not args.exe.is_file() or not all(Path(p).is_file() for p in paths):
         sys.exit("Missing parity binary or input workbook")
+    # Use identical snapshots when OneDrive is updating an open workbook.
+    with tempfile.TemporaryDirectory(prefix="report-parity-") as folder:
+        copies = [shutil.copyfile(p, Path(folder) / f"input{i}.xlsx") for i, p in enumerate(paths)]
+        return run(args, [str(p) for p in copies])
+
+
+def run(args, paths):
     engine = reference()
     ds = engine.load_dataset(*paths[:2], distribution_path=paths[2], use_cache=False)
     if ds.warnings or not (ds.worklog_blocks and ds.rework_records and ds.distribution_jobs):

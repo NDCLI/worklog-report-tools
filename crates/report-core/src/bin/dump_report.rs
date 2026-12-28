@@ -9,7 +9,7 @@ fn main() -> Result<()> {
     let mut out = BufWriter::new(std::io::stdout().lock());
     serde_json::to_writer(&mut out, &data)?;
     writeln!(out)?;
-    for pair in args[3..].chunks_exact(2) {
+    for pair in args[3..].as_chunks::<2>().0 {
         for mode in ["rework", "worklog"] {
             let report = build_report(
                 &data,
