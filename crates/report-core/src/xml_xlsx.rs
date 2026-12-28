@@ -192,7 +192,7 @@ pub fn read(path: &Path, ranges: bool) -> Result<HashMap<String, Extras>> {
             let mut threads = IndexMap::new();
             for (target, kind) in rel.values().filter(|(_, k)| k.contains("comment")) {
                 let xml = part(&mut z, &resolve(dir, target))?;
-                if kind.contains("threadedcomments") {
+                if kind.contains("threadedcomment") {
                     comments(&xml, &mut threads, true)?
                 } else {
                     comments(&xml, &mut extra.comments, false)?

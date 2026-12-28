@@ -475,3 +475,43 @@ pub(crate) fn build_reviewer_audit(ds: &LoadedDataset, report: &mut ReportResult
         )
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn corrected_id_and_conflicting_overlap() {
+        let inspector = Block {
+            job_name: "sample".into(),
+            job_id: "7".into(),
+            start_frame: Some(10),
+            end_frame: Some(19),
+            frames: 10.,
+            bbox: 9,
+            ..Default::default()
+        };
+        let mut worker = inspector.clone();
+        worker.job_id = "8".into();
+        worker.job_name = "correct".into();
+        let check =
+            |w: &Block, p: &Policy| tiered_match(&inspector, std::slice::from_ref(w), &[0], p).1;
+        assert_eq!(check(&worker, &Policy::default()), 2);
+        worker.bbox = 0;
+        assert_eq!(check(&worker, &Policy::default()), 0);
+        assert_eq!(
+            check(
+                &worker,
+                &Policy {
+                    alt: HashSet::from(["8"]),
+                    ..Default::default()
+                }
+            ),
+            1
+        );
+        worker.job_name = "sample".into();
+        worker.end_frame = Some(16);
+        assert_eq!(check(&worker, &Policy::default()), 0);
+        worker.job_id.clear();
+        assert_eq!(check(&worker, &Policy::default()), 5);
+    }
+}
