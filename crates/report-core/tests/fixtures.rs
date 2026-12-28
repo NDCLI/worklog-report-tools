@@ -164,7 +164,48 @@ fn live_formulas_and_sheet_selection() {
             .unwrap(),
         "SUM(C3:C4)"
     );
+    assert_eq!(
+        wb.worksheet_range("Inspector")
+            .unwrap()
+            .get_value((4, 0))
+            .unwrap()
+            .to_string(),
+        "TỔNG"
+    );
     drop(wb);
+    {
+        use std::io::Read;
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let mut read = |name: &str| {
+            let mut xml = String::new();
+            zip.by_name(name).unwrap().read_to_string(&mut xml).unwrap();
+            xml
+        };
+        let task = read("xl/worksheets/sheet1.xml");
+        for required in [
+            r#"topLeftCell="C3""#,
+            r#"ref="A3:A4""#,
+            r#"ref="O3:O4""#,
+            r#"ht="54""#,
+            r#"width="11""#,
+        ] {
+            assert!(task.contains(required), "Missing {required}");
+        }
+        assert!(read("xl/worksheets/sheet2.xml").contains(r#"topLeftCell="B3""#));
+        assert!(read("xl/worksheets/sheet3.xml").contains(r#"ref="K3:K4""#));
+        let styles = read("xl/styles.xml");
+        for expected in [
+            "Times New Roman",
+            "Segoe UI",
+            "FF333333",
+            "FF444444",
+            "FFE2EFDA",
+            "FFF8F9FA",
+            "0%",
+        ] {
+            assert!(styles.contains(expected), "Missing {expected}");
+        }
+    }
     export_excel(&path, &report, [false, true, false, false, true], false).unwrap();
     let wb: Xlsx<_> = open_workbook(path).unwrap();
     assert_eq!(wb.sheet_names(), ["Annotator", "Audit_&_Notes"]);

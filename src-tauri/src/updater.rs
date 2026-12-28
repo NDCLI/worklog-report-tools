@@ -33,6 +33,18 @@ fn http() -> Result<Client> {
         .timeout(Duration::from_secs(120))
         .build()?)
 }
+// A preview must compare lower than the final version with the same base.
+pub fn running_version() -> &'static str {
+    let base = env!("CARGO_PKG_VERSION");
+    option_env!("TAG")
+        .and_then(|tag| tag.strip_prefix('v'))
+        .filter(|v| {
+            v.strip_prefix(base)
+                .is_some_and(|suffix| suffix.starts_with("-rc."))
+                && Version::parse(v).is_ok()
+        })
+        .unwrap_or(base)
+}
 pub async fn check() -> Result<Option<Update>> {
     let release: Release = http()?
         .get(format!(
@@ -44,7 +56,7 @@ pub async fn check() -> Result<Option<Update>> {
         .json()
         .await?;
     let v = release.tag_name.trim_start_matches('v');
-    let current = Version::parse(env!("CARGO_PKG_VERSION"))?;
+    let current = Version::parse(running_version())?;
     let Ok(version) = Version::parse(v) else {
         return Ok(None);
     };

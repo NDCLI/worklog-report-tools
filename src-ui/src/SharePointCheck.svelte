@@ -3,7 +3,7 @@
   import { listen } from "@tauri-apps/api/event";
   import { onMount } from "svelte";
 
-  let { urls, signedIn }: { urls: string[], signedIn: boolean } = $props();
+  let { version, urls, signedIn }: { version:string, urls: string[], signedIn: boolean } = $props();
   let status = $state("Đang kiểm tra phiên đăng nhập…");
   let busy = $state(false);
   let done = $state(false);
@@ -39,7 +39,7 @@
 
 <main>
   <section>
-    <div>REPORT TOOLS &nbsp; / &nbsp; 3.0.0</div>
+    <div>REPORT TOOLS &nbsp; / &nbsp; {version}</div>
     <h1>Kiểm tra SharePoint</h1>
     <p aria-live="polite">{status}</p>
     {#if busy}<progress></progress>

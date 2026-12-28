@@ -31,6 +31,7 @@ pub struct Store {
 }
 #[derive(Serialize)]
 pub struct Startup {
+    version: &'static str,
     settings: Settings,
     host: Option<String>,
     check: bool,
@@ -67,6 +68,7 @@ pub fn startup() -> Reply<Startup> {
         settings.set_paths(paths, &kind)
     }
     Ok(Startup {
+        version: updater::running_version(),
         settings,
         host,
         check: std::env::args().any(|a| a == "--sharepoint-check"),

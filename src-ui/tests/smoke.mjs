@@ -27,7 +27,7 @@ try {
       invoke:async(name,params)=>{
         window.calls.push({name,params});
         if(name.startsWith("plugin:event|"))return 1;
-        if(name==='startup')return {settings,host:null,check:false};
+        if(name==='startup')return {version:"3.0.0-rc.1",settings,host:null,check:false};
         if(name==='load_dataset')return {tasks,annotators:Object.fromEntries(people.map(n=>[n,n])),inspectors,min_date:'2026-01-01',max_date:'2026-12-28',warnings:[]};
         if(name==='build_report'){
           const q=params.query;
@@ -52,6 +52,7 @@ try {
   await page.locator('td.group').first().waitFor();
   assert.equal((await query()).start,'2026-12-21');
   assert.equal(await page.locator('td.group').first().getAttribute("rowspan"),"6");
+  assert.equal(await page.locator('.version').innerText(),'v3.0.0-rc.1');
   await shot('task');
   await button('Copy bảng').click();
   assert.match(await page.evaluate(()=>navigator.clipboard.readText()),/OD\tALPHA/);

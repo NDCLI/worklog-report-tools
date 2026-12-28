@@ -231,7 +231,7 @@
 </script>
 <svelte:window onkeydown={keyboard}/>
 <div class="shell" data-theme={dark?"dark":"light"}>
-  <TopBar {workspace} {busy} {ready} {dark} {action}/>
+  <TopBar version={initial.version} {workspace} {busy} {ready} {dark} {action}/>
   {#if update}<UpdateBanner {update} open={()=>dialog="update"} close={()=>update=null}/>{/if}
   {#if workspace&&info}
     <div class="workspace">
@@ -267,6 +267,6 @@
   {:else}<WelcomePage bind:links bind:paths {host} {hover} {busy} {action} {pick}/>{/if}
   {#if busy||background||preparing}<div class="progress"><div class={{"rolling":!progress}} style:width={(progress||35)+"%"}></div></div>{/if}
   {#if dialog==="export"}<ExportDialog save={exportFile} close={()=>dialog=""}/>
-  {:else if dialog==="update"&&update}<UpdateDialog {update} apply={()=>action("update")} close={()=>dialog=""}/>{/if}
+  {:else if dialog==="update"&&update}<UpdateDialog version={initial.version} {update} apply={()=>action("update")} close={()=>dialog=""}/>{/if}
   <Toast {message} {error}/>
 </div>

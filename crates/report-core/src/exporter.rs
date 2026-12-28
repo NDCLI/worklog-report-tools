@@ -47,47 +47,129 @@ fn period(r: &ReportResult) -> String {
         r.end_date.format("%Y.%m.%d")
     )
 }
-fn title(s: &mut Worksheet, r: u32, n: u16, t: &str) -> X {
-    let f = if r == 0 && s.name() != "Xep_Hang" && s.name() != "Audit_&_Notes" {
-        dark().set_font_size(12)
+fn clean_num(v: f64) -> f64 {
+    if (v - v.round()).abs() < 1e-6 {
+        v.round()
     } else {
-        dark().set_font_name("Segoe UI")
+        // Decimal formatting rounds the original f64, as in round(value, 2).
+        format!("{v:.2}").parse().unwrap_or(v)
+    }
+}
+fn title(s: &mut Worksheet, r: u32, n: u16, t: &str) -> X {
+    let heading = dark()
+        .set_font_name("Segoe UI")
+        .set_border(FormatBorder::None)
+        .unset_text_wrap()
+        .set_align(FormatAlign::General)
+        .set_align(FormatAlign::Bottom);
+    let (f, height) = match s.name().as_str() {
+        "Xep_Hang" if t.contains('\n') => (
+            heading
+                .set_align(FormatAlign::Left)
+                .set_align(FormatAlign::VerticalCenter)
+                .set_text_wrap(),
+            36,
+        ),
+        "Audit_&_Notes" if r == 0 => (
+            heading
+                .set_align(FormatAlign::Left)
+                .set_align(FormatAlign::VerticalCenter)
+                .set_text_wrap(),
+            26,
+        ),
+        "Xep_Hang" | "Audit_&_Notes" => (heading, 24),
+        _ => (
+            dark()
+                .set_font_size(12)
+                .set_border_top(FormatBorder::Medium)
+                .set_border_left(FormatBorder::Medium)
+                .set_border_right(FormatBorder::Medium),
+            28,
+        ),
     };
     s.merge_range(r, 0, r, n - 1, t, &f)?;
-    s.set_row_height(r, if t.len() > 85 { 40 } else { 24 })?;
+    s.set_row_height(r, height)?;
     Ok(())
 }
 fn widths(s: &mut Worksheet, ws: &[u16]) -> X {
     for (i, &w) in ws.iter().enumerate() {
-        s.set_column_width(i as u16, w)?;
+        // The template measures OOXML widths in seven-pixel Calibri digits.
+        s.set_column_width_pixels(i as u16, w * 7)?;
     }
     Ok(())
 }
-fn header(s: &mut Worksheet, r: u32, h: &[&str]) -> X {
-    let mut f = dark()
-        .set_background_color(0x444444)
-        .set_border_bottom(FormatBorder::Medium);
-    if s.name() == "Audit_&_Notes" {
-        f = f.set_font_name("Segoe UI")
+
+#[derive(Clone, Copy)]
+enum Layout {
+    Task,
+    Annotator,
+    Inspector,
+}
+
+impl Layout {
+    fn edges(self, mut f: Format, col: u16, first: bool, last: bool) -> Format {
+        let (left, right) = match self {
+            Self::Task => (
+                matches!(col, 0 | 9 | 13 | 14),
+                matches!(col, 8 | 12 | 13 | 17),
+            ),
+            Self::Annotator => (matches!(col, 0 | 6), matches!(col, 5 | 10)),
+            Self::Inspector => (matches!(col, 0 | 7), matches!(col, 6 | 10)),
+        };
+        if left {
+            f = f
+                .set_border_left(FormatBorder::Medium)
+                .set_border_left_color(0x000000)
+        }
+        if right {
+            f = f
+                .set_border_right(FormatBorder::Medium)
+                .set_border_right_color(0x000000)
+        }
+        if first {
+            f = f
+                .set_border_top(FormatBorder::Medium)
+                .set_border_top_color(0x000000)
+        }
+        if last {
+            f = f
+                .set_border_bottom(FormatBorder::Medium)
+                .set_border_bottom_color(0x000000)
+        }
+        f
     }
-    s.set_row_height(
-        r,
-        if h.iter().any(|v| v.lines().count() >= 3) {
-            60
-        } else {
-            30
-        },
-    )?;
+}
+fn header(s: &mut Worksheet, r: u32, h: &[&str]) -> X {
+    let (layout, height) = match s.name().as_str() {
+        "Task" => (Some(Layout::Task), 54),
+        "Annotator" => (Some(Layout::Annotator), 56),
+        "Inspector" => (Some(Layout::Inspector), 56),
+        "Xep_Hang" => (None, 28),
+        _ => (None, if r == 1 { 26 } else { 24 }),
+    };
+    s.set_row_height(r, height)?;
     for (c, &v) in h.iter().enumerate() {
+        let f = if let Some(layout) = layout {
+            layout.edges(dark(), c as u16, false, true)
+        } else if s.name() == "Audit_&_Notes" {
+            dark()
+                .set_background_color(0x444444)
+                .set_font_name("Segoe UI")
+        } else {
+            dark()
+                .set_background_color(0x444444)
+                .set_border_bottom(FormatBorder::Medium)
+        };
         s.write_string_with_format(r, c as u16, v, &f)?;
     }
     Ok(())
 }
 fn group(s: &mut Worksheet, a: u32, z: u32, c: u16, t: &str, f: &Format) -> X {
-    let f = f
-        .clone()
-        .set_border_top(FormatBorder::Medium)
-        .set_border_bottom(FormatBorder::Medium);
+    let f = if c == 0 || c == 13 {
+        f.clone().set_border(FormatBorder::Medium)
+    } else {
+        f.clone()
+    };
     if z > a {
         s.merge_range(a, c, z, c, t, &f)?;
     } else {
@@ -99,19 +181,38 @@ fn formula(s: &mut Worksheet, r: u32, c: u16, expr: String, f: &Format) -> X {
     s.write_formula_with_format(r, c, Formula::new(expr), f)?;
     Ok(())
 }
-fn metrics(s: &mut Worksheet, r: u32, c: u16, values: &[f64], warning: bool) -> X {
+fn metrics(
+    s: &mut Worksheet,
+    r: u32,
+    c: u16,
+    values: &[f64],
+    warning: bool,
+    edges: (Layout, bool, bool),
+) -> X {
+    let (layout, first, last) = edges;
+    s.set_row_height(r, 20)?;
     for (i, &v) in values.iter().enumerate() {
         let mut fmt = if i == 2 {
             num().set_num_format("0.##")
+        } else if matches!(layout, Layout::Inspector) {
+            num().set_num_format("#,##0")
         } else {
             num()
         };
         if warning && i < 2 {
             fmt = fmt.set_background_color(WARN)
         }
-        s.write_number_with_format(r, c + i as u16, v, &fmt)?;
+        let col = c + i as u16;
+        s.write_number_with_format(r, col, clean_num(v), &layout.edges(fmt, col, first, last))?;
     }
     Ok(())
+}
+fn kpi(i: usize) -> Format {
+    if i < 2 {
+        decimal()
+    } else {
+        decimal().unset_bold().set_font_color(0xC00000)
+    }
 }
 fn mismatch(a: &AggregatedRow) -> bool {
     a.daily_diffs.iter().any(|d| d.kind == "mismatch")
@@ -143,11 +244,17 @@ fn task(s: &mut Worksheet, report: &ReportResult, highlight: bool) -> X {
                 r,
                 1,
                 &row.annotator,
-                &if warn {
-                    cell().set_background_color(WARN)
-                } else {
-                    cell()
-                },
+                &Layout::Task.edges(
+                    if warn {
+                        cell().set_background_color(WARN)
+                    } else {
+                        cell()
+                    }
+                    .set_text_wrap(),
+                    1,
+                    r == start,
+                    r == end,
+                ),
             )?;
             metrics(
                 s,
@@ -163,6 +270,7 @@ fn task(s: &mut Worksheet, report: &ReportResult, highlight: bool) -> X {
                     row.err_second,
                 ],
                 warn,
+                (Layout::Task, r == start, r == end),
             )?;
             for (j, expr) in [
                 format!("=IF(E{n}>0,C{n}/E{n},0)"),
@@ -178,11 +286,7 @@ fn task(s: &mut Worksheet, report: &ReportResult, highlight: bool) -> X {
                     r,
                     9 + j as u16,
                     expr,
-                    &if j < 2 {
-                        decimal()
-                    } else {
-                        decimal().set_font_color(0xC00000)
-                    },
+                    &Layout::Task.edges(kpi(j), 9 + j as u16, r == start, r == end),
                 )?;
             }
         }
@@ -219,12 +323,25 @@ fn summary(s: &mut Worksheet, start: u32, end: u32, inspector: bool) -> X {
             .set_background_color(ZEBRA)
             .set_border_top(FormatBorder::Medium)
             .set_border_bottom(FormatBorder::Medium);
-        if j >= 2 {
+        if !inspector || j < 2 {
             fmt = fmt.set_font_color(0xC00000)
         }
         if inspector && j == 3 {
-            fmt = fmt.set_num_format("0.00%").set_font_color(0x375623)
+            fmt = fmt.set_num_format("0%")
         }
+        let layout = if inspector {
+            Layout::Inspector
+        } else {
+            Layout::Task
+        };
+        fmt = layout.edges(
+            fmt.set_border_color(0x000000)
+                .set_align(FormatAlign::Center)
+                .set_text_wrap(),
+            col,
+            true,
+            true,
+        );
         group(s, start, end, col, "", &fmt)?;
         formula(s, start, col, expr, &fmt)?;
     }
@@ -243,11 +360,18 @@ fn annotator(s: &mut Worksheet, report: &ReportResult, highlight: bool) -> X {
             r,
             0,
             &row.annotator,
-            &if warn {
-                cell().set_background_color(WARN)
-            } else {
-                cell()
-            },
+            &Layout::Annotator.edges(
+                if warn {
+                    cell().set_background_color(WARN)
+                } else {
+                    cell()
+                }
+                .set_text_wrap()
+                .set_bold(),
+                0,
+                false,
+                i + 1 == report.annotator_rows.len(),
+            ),
         )?;
         metrics(
             s,
@@ -261,6 +385,11 @@ fn annotator(s: &mut Worksheet, report: &ReportResult, highlight: bool) -> X {
                 row.err_second,
             ],
             warn,
+            (
+                Layout::Annotator,
+                false,
+                i + 1 == report.annotator_rows.len(),
+            ),
         )?;
         for (j, expr) in [
             format!("=IF(D{n}>0,B{n}/D{n},0)"),
@@ -277,11 +406,12 @@ fn annotator(s: &mut Worksheet, report: &ReportResult, highlight: bool) -> X {
                 r,
                 6 + j as u16,
                 expr,
-                &if j < 2 {
-                    decimal()
-                } else {
-                    decimal().set_font_color(0xC00000)
-                },
+                &Layout::Annotator.edges(
+                    kpi(j),
+                    6 + j as u16,
+                    false,
+                    i + 1 == report.annotator_rows.len(),
+                ),
             )?;
         }
     }
@@ -301,7 +431,12 @@ fn inspector(s: &mut Worksheet, report: &ReportResult) -> X {
         group(s, start, end, 0, &g.inspector, &dark())?;
         for (i, row) in g.rows.iter().enumerate() {
             let r = start + i as u32;
-            s.write_string_with_format(r, 1, &row.annotator, &cell())?;
+            s.write_string_with_format(
+                r,
+                1,
+                &row.annotator,
+                &Layout::Inspector.edges(cell().set_text_wrap(), 1, r == start, r == end),
+            )?;
             metrics(
                 s,
                 r,
@@ -314,13 +449,23 @@ fn inspector(s: &mut Worksheet, report: &ReportResult) -> X {
                     row.err_second,
                 ],
                 false,
+                (Layout::Inspector, r == start, r == end),
             )?;
         }
         summary(s, start, end, true)?;
         start = end + 1;
     }
     if start > 2 {
-        s.write_string_with_format(start, 0, "TOTAL", &dark())?;
+        s.set_row_height(start, 22)?;
+        s.write_string_with_format(
+            start,
+            0,
+            "TỔNG",
+            &cell()
+                .set_border(FormatBorder::None)
+                .set_bold()
+                .set_text_wrap(),
+        )?;
         for (i, c) in ['C', 'D', 'E', 'F', 'G'].into_iter().enumerate() {
             formula(
                 s,
@@ -328,6 +473,7 @@ fn inspector(s: &mut Worksheet, report: &ReportResult) -> X {
                 2 + i as u16,
                 format!("=SUM({c}3:{c}{start})"),
                 &num()
+                    .set_border(FormatBorder::None)
                     .set_bold()
                     .set_num_format(if c == 'E' { "0.00" } else { "#,##0" }),
             )?;
@@ -454,27 +600,34 @@ fn ranks(s: &mut Worksheet, report: &ReportResult) -> X {
                 } else {
                     cell()
                 };
-                let bold = f.clone().set_bold();
+                s.set_row_height(r, 20)?;
+                let bold = f.clone().set_bold().set_text_wrap();
                 s.write_number_with_format(r, 0, (i + 1) as f64, &bold)?;
                 s.write_string_with_format(r, 1, row.name, &bold)?;
                 s.write_number_with_format(
                     r,
                     if perf { 4 } else { 2 },
-                    (row.error * 100.).round_ties_even() / 100.,
+                    clean_num(row.error),
                     &bold
                         .clone()
+                        .unset_text_wrap()
+                        .set_align(FormatAlign::Right)
                         .set_num_format("0.00")
                         .set_font_color(if i < 3 { 0x375623 } else { 0xC00000 }),
                 )?;
                 if perf {
-                    let numeric = f.set_num_format("#,##0");
-                    s.write_number_with_format(r, 2, row.load, &numeric)?;
-                    s.write_number_with_format(r, 3, row.bbox, &numeric)?;
+                    let numeric = f.set_align(FormatAlign::Right).set_num_format("#,##0");
+                    s.write_number_with_format(r, 2, clean_num(row.load), &numeric)?;
+                    s.write_number_with_format(r, 3, clean_num(row.bbox), &numeric)?;
                     s.write_number_with_format(
                         r,
                         5,
-                        (row.score * 10.).round_ties_even() / 10.,
-                        &bold.set_num_format("0.0"),
+                        format!("{:.1}", row.score).parse().unwrap_or(row.score),
+                        &bold.set_num_format("0.0").set_font_color(if i < 3 {
+                            0x375623
+                        } else {
+                            0x000000
+                        }),
                     )?;
                 }
                 r += 1;
@@ -558,6 +711,16 @@ fn detail(row: &AggregatedRow) -> String {
     }
     parts.join(" | ")
 }
+fn accent(f: &Format, fill: u32) -> Format {
+    f.clone()
+        .set_bold()
+        .set_background_color(fill)
+        .set_font_color(match fill {
+            WARN => 0x9C6500,
+            INFO => 0x1F4E78,
+            _ => 0x375623,
+        })
+}
 fn audit(s: &mut Worksheet, report: &ReportResult) -> X {
     widths(s, &[16, 14, 16, 16, 13, 28, 16, 16, 13, 16, 26, 14, 36])?;
     let source = if report.source_mode == "worklog" {
@@ -582,6 +745,7 @@ fn audit(s: &mut Worksheet, report: &ReportResult) -> X {
     header(s, 1, AUDIT_HEADERS)?;
     let mut r = 2;
     for a in &report.all_rows {
+        s.set_row_height(r, 20)?;
         let (fill, status) = if mismatch(a) {
             (WARN, "⚠ KHÔNG KHỚP")
         } else if a.daily_diffs.is_empty() {
@@ -596,6 +760,7 @@ fn audit(s: &mut Worksheet, report: &ReportResult) -> X {
         } else {
             ui().set_background_color(fill)
         };
+        let emphasized = accent(&f, fill);
         s.write_string_with_format(r, 0, &a.task, &f)?;
         s.write_string_with_format(r, 1, &a.annotator, &f)?;
         for (i, v) in [
@@ -610,15 +775,19 @@ fn audit(s: &mut Worksheet, report: &ReportResult) -> X {
         .into_iter()
         .enumerate()
         {
-            s.write_number_with_format(r, i as u16 + 2, v, &f)?;
+            s.write_number_with_format(
+                r,
+                i as u16 + 2,
+                clean_num(v),
+                if fill == WARN && matches!(i, 2 | 5) {
+                    &emphasized
+                } else {
+                    &f
+                },
+            )?;
         }
-        s.write_string_with_format(
-            r,
-            9,
-            status,
-            &f.clone().set_bold().set_background_color(fill),
-        )?;
-        s.write_string_with_format(r, 10, detail(a), &f)?;
+        s.write_string_with_format(r, 9, status, &emphasized)?;
+        s.write_string_with_format(r, 10, detail(a), if fill == OK { &f } else { &emphasized })?;
         r += 1;
     }
     if !report.daily_diffs.is_empty() {
@@ -633,11 +802,21 @@ fn audit(s: &mut Worksheet, report: &ReportResult) -> X {
         header(s, r + 1, DIFF_HEADERS)?;
         r += 2;
         for d in &report.daily_diffs {
-            let f = ui().set_background_color(if d.kind == "pending_rework" {
+            s.set_row_height(r, 20)?;
+            let fill = if d.kind == "pending_rework" {
                 INFO
             } else {
                 WARN
-            });
+            };
+            let f = ui().set_background_color(fill);
+            let emphasized = accent(&f, fill);
+            let style = |c: u16| {
+                if matches!(c, 0 | 2 | 5 | 8 | 11 | 12) {
+                    &emphasized
+                } else {
+                    &f
+                }
+            };
             for (c, v) in [
                 d.badge().into(),
                 d.annotator.clone(),
@@ -649,7 +828,7 @@ fn audit(s: &mut Worksheet, report: &ReportResult) -> X {
             .into_iter()
             .enumerate()
             {
-                s.write_string_with_format(r, c as u16, v, &f)?;
+                s.write_string_with_format(r, c as u16, v, style(c as u16))?;
             }
             let mw = d.wl_frames > 0. && d.rw_bbox > 0. && d.wl_bbox <= 0.;
             let mr = d.rw_frames > 0. && d.wl_bbox > 0. && d.rw_bbox <= 0.;
@@ -666,12 +845,12 @@ fn audit(s: &mut Worksheet, report: &ReportResult) -> X {
             {
                 let c = 6 + i as u16;
                 if (i == 3 && mw) || (i == 4 && mr) || (i == 5 && (mw || mr)) {
-                    s.write_string_with_format(r, c, "—", &f)?;
+                    s.write_string_with_format(r, c, "—", style(c))?;
                 } else {
-                    s.write_number_with_format(r, c, v, &f)?;
+                    s.write_number_with_format(r, c, clean_num(v), style(c))?;
                 }
             }
-            s.write_string_with_format(r, 12, &d.reason, &f)?;
+            s.write_string_with_format(r, 12, &d.reason, style(12))?;
             r += 1;
         }
     }
@@ -688,15 +867,24 @@ fn audit(s: &mut Worksheet, report: &ReportResult) -> X {
     header(s, r + 1, NOTE_HEADERS)?;
     r += 2;
     for n in &report.filtered_notes {
+        s.set_row_height(r, 20)?;
         let f = ui();
+        let right = f.clone().unset_text_wrap().set_align(FormatAlign::Right);
         s.write_string_with_format(r, 0, &n.annotator_display, &f)?;
         s.write_string_with_format(r, 1, n.date.to_string(), &f)?;
         s.write_string_with_format(r, 2, &n.task, &f)?;
-        s.write_number_with_format(r, 3, n.frames_in_cell, &f)?;
+        s.write_number_with_format(r, 3, clean_num(n.frames_in_cell), &right)?;
         if let Some(bb) = n.parsed_bbox {
-            s.write_number_with_format(r, 4, bb as f64, &f)?;
+            s.write_number_with_format(r, 4, bb as f64, &right)?;
+        } else {
+            s.write_blank(r, 4, &right)?;
         }
-        s.write_string_with_format(r, 5, n.raw_note.replace('\n', " | "), &f)?;
+        s.write_string_with_format(
+            r,
+            5,
+            n.raw_note.replace('\n', " | "),
+            &f.set_align(FormatAlign::Left),
+        )?;
         r += 1;
     }
     Ok(())

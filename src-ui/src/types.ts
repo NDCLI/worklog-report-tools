@@ -3,7 +3,7 @@ export interface Settings {
   source_mode: string; source_type: string; theme: string;
   sp_wl_url: string; sp_rw_url: string; sp_dist_url: string;
 }
-export interface Startup { settings: Settings; host: string | null; check: boolean }
+export interface Startup { version:string; settings: Settings; host: string | null; check: boolean }
 export interface DatasetInfo {
   tasks: string[]; inspectors: string[]; annotators: Record<string,string>;
   min_date: string | null; max_date: string | null; warnings: string[];

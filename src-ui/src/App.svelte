@@ -10,7 +10,7 @@
   <p class="loading">Đang mở Report Tools…</p>
 {:then state}
   {#if state.check}
-    <SharePointCheck urls={[state.settings.sp_wl_url,state.settings.sp_rw_url,state.settings.sp_dist_url]} signedIn={!!state.host}/>
+    <SharePointCheck version={state.version} urls={[state.settings.sp_wl_url,state.settings.sp_rw_url,state.settings.sp_dist_url]} signedIn={!!state.host}/>
   {:else}
     <Workspace initial={state}/>
   {/if}

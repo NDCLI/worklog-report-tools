@@ -1,10 +1,10 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
-  let {workspace,busy,ready,dark,action}:{workspace:boolean,busy:boolean,ready:boolean,dark:boolean,action:(name:string)=>void}=$props();
+  let {version,workspace,busy,ready,dark,action}:{version:string,workspace:boolean,busy:boolean,ready:boolean,dark:boolean,action:(name:string)=>void}=$props();
 </script>
 <header class="topbar">
   <div class="brand"><span class="mark"><Icon name="chart" size={21}/></span>
-    <strong>Report Tools</strong><button class="version" title="Kiểm tra cập nhật" onclick={()=>action("version")}>v3.0.0</button>
+    <strong>Report Tools</strong><button class="version" title="Kiểm tra cập nhật" onclick={()=>action("version")}>v{version}</button>
   </div>
   {#if workspace}
     <button disabled={busy} onclick={()=>action("home")}>← Đổi nguồn</button>
