@@ -2987,6 +2987,7 @@ dependencies = [
  "blake3",
  "calamine",
  "chrono",
+ "indexmap",
  "postcard",
  "quick-xml 0.37.5",
  "rayon",
