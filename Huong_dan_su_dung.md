@@ -31,4 +31,6 @@ Khi đã có dữ liệu, ứng dụng mở thẳng báo cáo. Với nguồn Sha
 
 Bấm số phiên bản trên thanh công cụ để kiểm tra bản chính thức. Bản thử có hậu tố `-rc` được tải riêng. Bản Python [v2.20](https://github.com/NDCLI/worklog-report-tools/releases/tag/v2.20) vẫn có sẵn nếu cần quay lại.
 
-Cả hai phiên bản dùng thiết lập và tệp SharePoint trong `%APPDATA%\WorklogReportPro`. Thư mục này có dữ liệu nội bộ và thông tin phiên đăng nhập. Không gửi thư mục đó cho người khác. Chọn **Đăng xuất** khi cần kết thúc phiên SharePoint trên ứng dụng.
+Cả hai phiên bản dùng thiết lập và tệp SharePoint trong `%APPDATA%\WorklogReportPro`. Thư mục này có dữ liệu nội bộ và thông tin phiên đăng nhập. Không gửi thư mục đó cho người khác. Chọn **Đăng xuất** khi cần kết thúc phiên SharePoint trên ứng dụng. Từ v3.0.1, khi WebView2 còn khóa thư mục, ứng dụng sẽ thử dọn lại khi đăng nhập và dùng hồ sơ mới nếu thư mục cũ vẫn bị khóa. Các bảng tính đã đồng bộ vẫn được giữ lại.
+
+Khi cập nhật từ v3.0.1 trở đi, ứng dụng giữ bản trước trong lúc khởi động. Nếu bản mới không mở được hoặc thoát với mã lỗi trước khi hiện cửa sổ hay trong 10 giây đầu sau khi hiện cửa sổ, trình cập nhật sẽ thử khôi phục bản trước. Nếu bạn đóng cửa sổ bình thường, ứng dụng giữ bản mới.

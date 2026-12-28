@@ -77,12 +77,24 @@ jobs:
       - uses: actions/attest-build-provenance@v2
         with:
           subject-path: release-artifacts/ReportTools.exe
+      - name: Verify the portable artifact against its signed provenance
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            gh attestation verify release-artifacts/ReportTools.exe --repo $env:GITHUB_REPOSITORY --source-digest $env:GITHUB_SHA --signer-workflow "$env:GITHUB_REPOSITORY/.github/workflows/release.yml"
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($attempt -eq 4) { throw 'Portable provenance could not be verified' }
+            Start-Sleep -Seconds 10
+          }
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
           target_commitish: ${{ github.sha }}
           prerelease: ${{ env.PREVIEW == 'true' }}
           generate_release_notes: true
+          body_path: ${{ hashFiles(format('docs/releases/{0}.md', env.TAG)) && format('docs/releases/{0}.md', env.TAG) || '' }}
           fail_on_unmatched_files: true
           files: |
             release-artifacts/ReportTools.exe

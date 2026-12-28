@@ -1,6 +1,6 @@
 # Kiểm tra tương thích v2.20
 
-GitHub Actions tạo `parity-windows` trong job Windows của nhánh `rust-v3`. Tải artifact của đúng commit cần kiểm tra và giải nén vào `target/parity`. Không cần biên dịch Rust tại máy.
+Trong GitHub Actions, chọn **CI → Run workflow**, chọn nhánh và bật **Upload the offline parity helper** để tạo `parity-windows`. Tùy chọn **Upload a portable Windows integration build** tạo bản kiểm tra `desktop-check`. Mặc định cả hai đều tắt. Khi cần đối chiếu, tải artifact của đúng commit và giải nén vào `target/parity`. Không cần biên dịch Rust tại máy.
 
 ```powershell
 gh run download <run-id> -n parity-windows -D target/parity

@@ -5,6 +5,16 @@ on:
     branches: [main, rust-v3]
   pull_request:
   workflow_call:
+  workflow_dispatch:
+    inputs:
+      parity:
+        description: Upload the offline parity helper
+        type: boolean
+        default: false
+      desktop:
+        description: Upload a portable Windows integration build
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -65,18 +75,23 @@ jobs:
         working-directory: src-ui
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - run: cargo check --locked --manifest-path src-tauri/Cargo.toml --release
+      - name: Exercise portable updates on Windows PowerShell
+        shell: powershell
+        run: |
+          $scratch = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N')))
+          & .\tests\portable-update.ps1 -TestDirectory $scratch.FullName
       - name: Build the local parity helper on the runner
-        if: github.event_name == 'push' && github.ref == 'refs/heads/rust-v3'
+        if: github.event_name == 'workflow_dispatch' && inputs.parity
         run: cargo build --locked --release -p report-core --bin dump_report
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/rust-v3'
+        if: github.event_name == 'workflow_dispatch' && inputs.parity
         with:
           name: parity-windows
           path: target/release/dump_report.exe
           if-no-files-found: error
           retention-days: 5
       - name: Compile portable integration check
-        if: github.event_name == 'push' && github.ref == 'refs/heads/rust-v3' && contains(github.event.head_commit.message, '[desktop-check]')
+        if: github.event_name == 'workflow_dispatch' && inputs.desktop
         run: |
           cargo build --locked --manifest-path src-tauri/Cargo.toml --release --features tauri/custom-protocol
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -88,7 +103,7 @@ jobs:
           if ($bytes -ge 25MB) { throw 'Unexpected size' }
           (Get-FileHash $exe -Algorithm SHA256).Hash | Set-Content "$exe.sha256" -Encoding ascii
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/rust-v3' && contains(github.event.head_commit.message, '[desktop-check]')
+        if: github.event_name == 'workflow_dispatch' && inputs.desktop
         with:
           name: desktop-check
           path: |
