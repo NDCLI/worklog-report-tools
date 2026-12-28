@@ -67,7 +67,7 @@ pub fn parse_distribution(path: &Path) -> Result<Vec<DistributionJobRecord>> {
     let mut result = vec![];
     visit(
         path,
-        true,
+        xml_xlsx::Source::Distribution,
         |_| false,
         |sheet, g, x| {
             let grid = grid(g, x);

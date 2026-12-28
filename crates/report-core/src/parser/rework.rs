@@ -3,7 +3,7 @@ pub fn parse_rework(path: &Path) -> Result<Vec<ReworkRecord>> {
     let mut rows = vec![];
     visit(
         path,
-        false,
+        xml_xlsx::Source::Rework,
         |s| s.starts_with("EXAMPLE") || SKIP_REWORK_SHEETS.contains(&s),
         |sheet, g, x| {
             let cols = header(g, 0, 26);

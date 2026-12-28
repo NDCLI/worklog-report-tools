@@ -67,12 +67,12 @@ fn header(g: &Grid, r: usize, n: usize) -> Vec<String> {
 }
 fn visit(
     path: &Path,
-    dist: bool,
+    source: xml_xlsx::Source,
     skip: impl Fn(&str) -> bool,
     mut apply: impl FnMut(&str, &Grid, &xml_xlsx::Extras),
 ) -> Result<()> {
     let mut book: Xlsx<_> = open_workbook(path)?;
-    let mut extras = xml_xlsx::read(path, dist)?;
+    let mut extras = xml_xlsx::read(path, source)?;
     for sheet in book.sheet_names() {
         if skip(&normalize_task(&sheet)) {
             continue;

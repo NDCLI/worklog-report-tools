@@ -144,7 +144,13 @@ fn comments(xml: &str, map: &mut IndexMap<String, String>, threaded: bool) -> Re
     }
     Ok(())
 }
-pub fn read(path: &Path, ranges: bool) -> Result<HashMap<String, Extras>> {
+#[derive(Clone, Copy, PartialEq)]
+pub enum Source {
+    Worklog,
+    Rework,
+    Distribution,
+}
+pub fn read(path: &Path, source: Source) -> Result<HashMap<String, Extras>> {
     let mut z = ZipArchive::new(File::open(path)?)?;
     let rel = relations(&part(&mut z, "xl/_rels/workbook.xml.rels")?)?;
     let mut sheets = vec![];
@@ -162,7 +168,7 @@ pub fn read(path: &Path, ranges: bool) -> Result<HashMap<String, Extras>> {
         };
         let rel = relations(&part(&mut z, &format!("{dir}/_rels/{file}.rels"))?)?;
         let mut extra = Extras::default();
-        if ranges {
+        if source == Source::Distribution {
             tags(&part(&mut z, &p)?, |name, t| {
                 if !matches!(name, b"mergeCell" | b"hyperlink") {
                     return;
@@ -192,9 +198,13 @@ pub fn read(path: &Path, ranges: bool) -> Result<HashMap<String, Extras>> {
             let mut threads = IndexMap::new();
             for (target, kind) in rel.values().filter(|(_, k)| k.contains("comment")) {
                 let xml = part(&mut z, &resolve(dir, target))?;
-                if kind.contains("threadedcomment") {
+                // Work Log BBOX counts use the thread text. For Rework retain
+                // v2.20's rendered legacy note for singular relationship types.
+                if kind.contains("threadedcomments")
+                    || (source == Source::Worklog && kind.contains("threadedcomment"))
+                {
                     comments(&xml, &mut threads, true)?
-                } else {
+                } else if !kind.contains("threadedcomment") {
                     comments(&xml, &mut extra.comments, false)?
                 }
             }

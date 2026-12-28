@@ -72,7 +72,7 @@ pub fn parse_worklog(path: &Path) -> Result<LoadedDataset> {
     let mut ds = LoadedDataset::default();
     visit(
         path,
-        false,
+        xml_xlsx::Source::Worklog,
         |s| {
             SKIP_NON_DATA_WORKLOG_SHEETS.contains(&s)
                 || INACTIVE_ANNOTATOR_KEYS.contains(&normalize_annotator_key(s).as_str())

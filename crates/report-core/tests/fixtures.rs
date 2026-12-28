@@ -169,3 +169,29 @@ fn live_formulas_and_sheet_selection() {
     let wb: Xlsx<_> = open_workbook(path).unwrap();
     assert_eq!(wb.sheet_names(), ["Annotator", "Audit_&_Notes"]);
 }
+#[test]
+fn confirmed_review_precedes_wrong_frame_and_family_scope() {
+    let mut ds = load();
+    let mut job = ds.distribution_jobs[2].clone();
+    job.job_id = "77".into();
+    job.assignee_keys = vec!["ALPHA".into()];
+    ds.distribution_jobs.push(job.clone());
+    for s in ["PPE", "CPPE", "OD", "OD_V1.2", "OD_V2.2"] {
+        job.sheet_name = s.into();
+        ds.distribution_jobs.push(job.clone());
+    }
+    let idx = DistributionIndex::new(&ds.distribution_jobs, &ds.worklog_blocks);
+    assert_eq!(idx.mode_sheets("OD"), ["OD", "OD_V1.2", "OD_V2.2"]);
+    assert_eq!(idx.mode_sheets("PPE_REW"), ["PPE", "CPPE"]);
+    assert_eq!(idx.mode_family("DPM_M_TEST"), "DPM");
+    let mut b = ds.worklog_blocks[0].clone();
+    b.start_frame = Some(240);
+    b.end_frame = Some(249);
+    let mut r = ds.rework_records[0].clone();
+    r.start_frame = b.start_frame;
+    r.end_frame = b.end_frame;
+    r.job_id = "77".into();
+    assert!(idx
+        .diagnose_worklog_dist(&b, &[&r], &[], false)
+        .contains("Sai Task & ID Job"));
+}
