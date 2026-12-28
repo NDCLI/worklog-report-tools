@@ -56,3 +56,13 @@ jobs:
         working-directory: src-ui
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - run: cargo check --locked --manifest-path src-tauri/Cargo.toml --release
+      - name: Build the local parity helper on the runner
+        if: github.event_name == 'push' && github.ref == 'refs/heads/rust-v3'
+        run: cargo build --locked --release -p report-core --bin dump_report
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/rust-v3'
+        with:
+          name: parity-windows
+          path: target/release/dump_report.exe
+          if-no-files-found: error
+          retention-days: 5
