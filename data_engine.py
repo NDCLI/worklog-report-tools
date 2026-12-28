@@ -1473,6 +1473,20 @@ class DailyDiffRecord:
         return self.kind == "pending_rework"
 
     @property
+    def is_task_name_mismatch(self) -> bool:
+        return (not self.is_pending) and ("Sai Task" in self.reason)
+
+    @property
+    def is_job_id_mismatch(self) -> bool:
+        return (not self.is_pending) and any(
+            k in self.reason for k in ("Sai ID Job", "Lệch ID Job", "Sai Task & ID Job", "Sai Task/ID Job")
+        )
+
+    @property
+    def is_dist_frame_mismatch(self) -> bool:
+        return (not self.is_pending) and ("Sai Frame" in self.reason)
+
+    @property
     def is_missing_bbox(self) -> bool:
         return self.is_pending and (
             (self.wl_bbox > 0 and self.rw_bbox <= 0 and self.rw_frames > 0)
@@ -1480,12 +1494,18 @@ class DailyDiffRecord:
         )
 
     @property
+    def is_task_name_mismatch(self) -> bool:
+        return (not self.is_pending) and ("Sai Task" in self.reason)
+
+    @property
     def is_job_id_mismatch(self) -> bool:
-        return (not self.is_pending) and ("Sai ID Job" in self.reason or "Lệch ID Job" in self.reason)
+        return (not self.is_pending) and any(
+            k in self.reason for k in ("Sai ID Job", "Lệch ID Job", "Sai Task & ID Job", "Sai Task/ID Job")
+        )
 
     @property
     def is_dist_frame_mismatch(self) -> bool:
-        return (not self.is_pending) and ("Sai Frame " in self.reason)
+        return (not self.is_pending) and ("Sai Frame" in self.reason)
 
     @property
     def frame_range_display(self) -> str:
@@ -1749,6 +1769,20 @@ class ReviewerDiffRecord:
         return self.kind == "pending_rework"
 
     @property
+    def is_task_name_mismatch(self) -> bool:
+        return (not self.is_pending) and ("Sai Task" in self.reason)
+
+    @property
+    def is_job_id_mismatch(self) -> bool:
+        return (not self.is_pending) and any(
+            k in self.reason for k in ("Sai ID Job", "Lệch ID Job", "Sai Task & ID Job", "Sai Task/ID Job")
+        )
+
+    @property
+    def is_dist_frame_mismatch(self) -> bool:
+        return (not self.is_pending) and ("Sai Frame" in self.reason)
+
+    @property
     def frame_range_display(self) -> str:
         parts = []
         if self.wl_range:
@@ -1885,6 +1919,680 @@ def _format_rw_locs(recs: List[ReworkRecord]) -> str:
     return "; ".join(parts)
 
 
+_TASK_MODE_PREFIXES = ("OD_", "PFE_", "SSEG_", "ANPR_", "PPE_", "DPM_")
+
+
+def _clean_job_name(name: str) -> str:
+    """Normalize a Task/Job Name after stripping all parenthetical hints across lines."""
+    txt = re.sub(r"\([^)]*\)", "", str(name or ""))
+    return normalize_job_name(txt)
+
+
+def _display_job_name(name: str) -> str:
+    """Format a Task/Job Name cleanly for audit messages (strip parenthetical frame hints)."""
+    raw = str(name or "").strip()
+    if not raw:
+        return ""
+    stripped = re.sub(r"\([^)]*\)", "", raw)
+    cleaned = " ".join(part.strip() for part in stripped.splitlines() if part.strip())
+    if cleaned:
+        return cleaned
+    return next((part.strip() for part in raw.splitlines() if part.strip()), raw)
+
+
+def _task_names_match(wb_job_name: str, dist_task_name: str) -> bool:
+    """Compare Work_log job_name against Distribution task_name strictly (no loose substring match)."""
+    ca = _clean_job_name(wb_job_name)
+    cb = _clean_job_name(dist_task_name)
+    if not ca or not cb:
+        return True
+    if ca == cb:
+        return True
+    for pfx in _TASK_MODE_PREFIXES:
+        if ca.startswith(pfx) and ca[len(pfx):] == cb:
+            return True
+    return False
+
+
+def _merge_intervals(intervals: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
+    if not intervals:
+        return []
+    pts = sorted((min(a, b), max(a, b)) for a, b in intervals)
+    merged: List[Tuple[int, int]] = [pts[0]]
+    for a, b in pts[1:]:
+        prev_a, prev_b = merged[-1]
+        if a <= prev_b + 1:
+            merged[-1] = (prev_a, max(prev_b, b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
+def _intervals_frame_count(intervals: List[Tuple[int, int]]) -> int:
+    return sum(b - a + 1 for a, b in intervals)
+
+
+def _parse_person_frame_subranges(
+    raw_str: str, person_key: str, job_sf: int, job_ef: int
+) -> List[Tuple[int, int]]:
+    """
+    Parse assigned frame sub-ranges for `person_key` inside a Distribution NAME/INSPECTION cell.
+    Falls back to the full [(job_sf, job_ef)] whenever a matching entry has no range or a typo range.
+    """
+    if not raw_str or not person_key:
+        return [(job_sf, job_ef)]
+    tokens = re.split(r"[;,\n/]+", str(raw_str))
+    found: List[Tuple[int, int]] = []
+    matched_any = False
+    for tok in tokens:
+        t = tok.strip()
+        if not t:
+            continue
+        paren_matches = re.findall(r"\(([^)]*)\)", t)
+        lead = re.sub(r"\([^)]*\)", " ", t)
+        lead = re.sub(r"(?<![A-Za-z0-9._])\d+\s*[-~–—]?\s*\d*\b", " ", lead).strip()
+        if normalize_annotator_key(lead) != person_key:
+            continue
+        matched_any = True
+        if not paren_matches:
+            return [(job_sf, job_ef)]
+        for pm in paren_matches:
+            pm_s = pm.strip()
+            m_both = re.fullmatch(r"(\d+)\s*[-~–—]+\s*(\d+)", pm_s)
+            m_right = re.fullmatch(r"(\d+)\s*[-~–—]+", pm_s)
+            m_left = re.fullmatch(r"[-~–—]+\s*(\d+)", pm_s)
+            m_one = re.fullmatch(r"(\d+)", pm_s)
+            if m_both:
+                a, b = int(m_both.group(1)), int(m_both.group(2))
+            elif m_right:
+                a, b = int(m_right.group(1)), job_ef
+            elif m_left:
+                a, b = job_sf, int(m_left.group(1))
+            elif m_one:
+                a = b = int(m_one.group(1))
+            else:
+                return [(job_sf, job_ef)]
+            if a > b or a < job_sf or b > job_ef:
+                return [(job_sf, job_ef)]
+            found.append((a, b))
+    if not matched_any or not found:
+        return [(job_sf, job_ef)]
+    return _merge_intervals(found)
+
+
+def _seg_range(segs: List[DistributionJobRecord]) -> str:
+    return f"{min(s.start_frame for s in segs)}~{max(s.end_frame for s in segs)}"
+
+
+def _segs_cover(segs: List[DistributionJobRecord], sf: int, ef: int) -> bool:
+    return bool(segs) and min(s.start_frame for s in segs) <= sf and ef <= max(s.end_frame for s in segs)
+
+
+def _is_same_block(b: WorklogBlockRecord, exclude_blk: Optional[WorklogBlockRecord]) -> bool:
+    if exclude_blk is None:
+        return False
+    return b is exclude_blk or (
+        b.sheet_name == exclude_blk.sheet_name
+        and b.cell_ref == exclude_blk.cell_ref
+        and b.date == exclude_blk.date
+    )
+
+
+def _intersect_intervals(
+    a_list: List[Tuple[int, int]], b_list: List[Tuple[int, int]]
+) -> List[Tuple[int, int]]:
+    res: List[Tuple[int, int]] = []
+    for a1, a2 in a_list:
+        for b1, b2 in b_list:
+            lo = max(a1, b1)
+            hi = min(a2, b2)
+            if lo <= hi:
+                res.append((lo, hi))
+    return _merge_intervals(res)
+
+
+def _job_worklog_coverage(
+    job_segs: List[DistributionJobRecord],
+    job_id: str,
+    person_key: str,
+    person_blocks: List[WorklogBlockRecord],
+    all_role_blocks: List[WorklogBlockRecord],
+    exclude_blk: Optional[WorklogBlockRecord],
+    is_reviewer: bool,
+) -> Tuple[int, int, int]:
+    """
+    Compute (person_logged, remaining, target_total) for `job_id` in Work_log history
+    excluding `exclude_blk`. `remaining` is min(person_remaining, global_remaining).
+    """
+    job_sf = min(s.start_frame for s in job_segs)
+    job_ef = max(s.end_frame for s in job_segs)
+
+    target_raw: List[Tuple[int, int]] = []
+    for s in job_segs:
+        raw_field = s.reviewer_raw if is_reviewer else s.assignee_raw
+        keys_field = s.reviewer_keys if is_reviewer else s.assignee_keys
+        if person_key and person_key in keys_field:
+            target_raw.extend(_parse_person_frame_subranges(raw_field, person_key, s.start_frame, s.end_frame))
+    target_intervals = _merge_intervals(target_raw) if target_raw else [(job_sf, job_ef)]
+    target_total = _intervals_frame_count(target_intervals)
+
+    person_raw: List[Tuple[int, int]] = []
+    for b in person_blocks:
+        if _is_same_block(b, exclude_blk) or b.job_id != job_id:
+            continue
+        if b.start_frame is None or b.end_frame is None:
+            continue
+        bsf, bef = min(b.start_frame, b.end_frame), max(b.start_frame, b.end_frame)
+        lo, hi = max(bsf, job_sf), min(bef, job_ef)
+        if lo <= hi:
+            person_raw.append((lo, hi))
+    person_clipped = _intersect_intervals(_merge_intervals(person_raw), target_intervals)
+    person_logged = _intervals_frame_count(person_clipped)
+    person_remaining = max(0, target_total - person_logged)
+
+    global_raw: List[Tuple[int, int]] = []
+    for b in all_role_blocks:
+        if _is_same_block(b, exclude_blk) or b.job_id != job_id:
+            continue
+        if b.start_frame is None or b.end_frame is None:
+            continue
+        bsf, bef = min(b.start_frame, b.end_frame), max(b.start_frame, b.end_frame)
+        lo, hi = max(bsf, job_sf), min(bef, job_ef)
+        if lo <= hi:
+            global_raw.append((lo, hi))
+    global_merged = _merge_intervals(global_raw)
+    global_total = job_ef - job_sf + 1
+    global_remaining = max(0, global_total - _intervals_frame_count(global_merged))
+
+    return person_logged, min(person_remaining, global_remaining), target_total
+
+
+def _range_already_logged_on_job(
+    job_id: str,
+    sf: int,
+    ef: int,
+    person_blocks: List[WorklogBlockRecord],
+    exclude_blk: Optional[WorklogBlockRecord],
+) -> bool:
+    for b in person_blocks:
+        if _is_same_block(b, exclude_blk) or b.job_id != job_id:
+            continue
+        if b.start_frame is None or b.end_frame is None:
+            continue
+        bsf, bef = min(b.start_frame, b.end_frame), max(b.start_frame, b.end_frame)
+        if max(sf, bsf) <= min(ef, bef):
+            return True
+    return False
+
+
+class _DistributionIndex:
+    """Task-scoped Distribution Sheet index that never merges duplicate Job IDs across tasks/servers."""
+
+    def __init__(self, jobs: List[DistributionJobRecord]):
+        self.jobs = jobs
+        self.by_sheet: Dict[str, List[DistributionJobRecord]] = defaultdict(list)
+        self.by_sheet_tn: Dict[Tuple[str, str], List[DistributionJobRecord]] = defaultdict(list)
+        self.by_tn: Dict[str, List[DistributionJobRecord]] = defaultdict(list)
+        self.by_jid: Dict[str, List[DistributionJobRecord]] = defaultdict(list)
+        for dj in jobs:
+            sh = str(dj.sheet_name).strip().upper()
+            self.by_sheet[sh].append(dj)
+            if dj.task_name_key:
+                self.by_sheet_tn[(sh, dj.task_name_key)].append(dj)
+                self.by_tn[dj.task_name_key].append(dj)
+            if dj.job_id:
+                self.by_jid[dj.job_id].append(dj)
+
+    def mode_sheets(self, base_task: str) -> List[str]:
+        bt = strip_rew_suffix(base_task)
+        if bt in self.by_sheet:
+            sheets = [bt]
+            if bt == "OD":
+                for extra in ("OD_V1.2", "OD_V2.2"):
+                    if extra in self.by_sheet:
+                        sheets.append(extra)
+            elif bt == "PPE" and "CPPE" in self.by_sheet:
+                sheets.append("CPPE")
+            return sheets
+        if "_" in bt:
+            prefix = bt.split("_", 1)[0]
+            if prefix in self.by_sheet:
+                return [prefix]
+        return []
+
+    def mode_family(self, base_task: str) -> str:
+        sheets = self.mode_sheets(base_task)
+        if sheets:
+            return sheets[0]
+        return strip_rew_suffix(base_task)
+
+    def mode_segments(self, base_task: str) -> List[DistributionJobRecord]:
+        out: List[DistributionJobRecord] = []
+        for sh in self.mode_sheets(base_task):
+            out.extend(self.by_sheet[sh])
+        return out
+
+    @staticmethod
+    def group_by_job(segs: List[DistributionJobRecord]) -> List[List[DistributionJobRecord]]:
+        groups: Dict[Tuple[str, str, str], List[DistributionJobRecord]] = {}
+        for s in segs:
+            key = (str(s.sheet_name).strip().upper(), s.cvat_task_id or s.task_name_key, s.job_id)
+            groups.setdefault(key, []).append(s)
+        return list(groups.values())
+
+    def task_segments_by_name(self, job_name: str, base_task: str) -> List[DistributionJobRecord]:
+        tn = _clean_job_name(job_name)
+        if not tn:
+            return []
+        candidates = [tn]
+        for pfx in _TASK_MODE_PREFIXES:
+            if tn.startswith(pfx):
+                candidates.append(tn[len(pfx):])
+                break
+        sheets = self.mode_sheets(base_task)
+        for sh in sheets:
+            for cand in candidates:
+                hits = self.by_sheet_tn.get((sh, cand))
+                if hits:
+                    return list(hits)
+        for cand in candidates:
+            hits = self.by_tn.get(cand)
+            if hits:
+                return list(hits)
+        sub_hits = [k for k in self.by_tn if k in tn or tn in k]
+        if len(sub_hits) == 1:
+            return list(self.by_tn[sub_hits[0]])
+        return []
+
+    def same_task_segments_for_seg(self, seg: DistributionJobRecord) -> List[DistributionJobRecord]:
+        sh = str(seg.sheet_name).strip().upper()
+        if seg.cvat_task_id:
+            return [s for s in self.by_sheet.get(sh, []) if s.cvat_task_id == seg.cvat_task_id]
+        return list(self.by_sheet_tn.get((sh, seg.task_name_key), []))
+
+    def job_segments_by_id(
+        self,
+        job_id: str,
+        base_task: str,
+        preferred_tn_key: str = "",
+        ann_keys: Optional[set] = None,
+        insp_keys: Optional[set] = None,
+        sf: Optional[int] = None,
+        ef: Optional[int] = None,
+    ) -> List[DistributionJobRecord]:
+        if not job_id:
+            return []
+        mode_segs = [s for s in self.mode_segments(base_task) if s.job_id == job_id]
+        groups = self.group_by_job(mode_segs)
+        if not groups:
+            all_groups = self.group_by_job(self.by_jid.get(job_id, []))
+            if len(all_groups) == 1:
+                groups = all_groups
+        if not groups:
+            return []
+        if len(groups) == 1:
+            return groups[0]
+
+        def _rank(grp: List[DistributionJobRecord]):
+            pref_pen = 0 if (preferred_tn_key and grp[0].task_name_key == preferred_tn_key) else 1
+            cov_pen = 0 if (sf is not None and ef is not None and _segs_cover(grp, sf, ef)) else 1
+            ann_pen = 0 if (ann_keys and any(set(s.assignee_keys) & ann_keys for s in grp)) else 1
+            insp_pen = 0 if (insp_keys and any(set(s.reviewer_keys) & insp_keys for s in grp)) else 1
+            return (pref_pen, cov_pen, ann_pen, insp_pen, grp[0].row_num)
+
+        return min(groups, key=_rank)
+
+
+def _format_owner_fallback(
+    side_label: str,
+    wb_jid: str,
+    sf: int,
+    ef: int,
+    task_lbl: str,
+    rec_segs: List[DistributionJobRecord],
+    owner_grp: Optional[List[DistributionJobRecord]],
+    ann_keys: set,
+) -> str:
+    rec_is_owner = bool(rec_segs) and bool(ann_keys) and any(set(s.assignee_keys) & ann_keys for s in rec_segs)
+    frm_is_owner = bool(owner_grp) and bool(ann_keys) and any(set(s.assignee_keys) & ann_keys for s in owner_grp)
+    if rec_segs and owner_grp:
+        if rec_is_owner and not frm_is_owner:
+            return f"{side_label} · Sai Frame: {sf}~{ef} → Job {wb_jid} ({_seg_range(rec_segs)}) [{task_lbl}]"
+        if frm_is_owner and not rec_is_owner:
+            return (
+                f"{side_label} · Sai ID Job: {wb_jid or '(trống)'} → {owner_grp[0].job_id} "
+                f"({_seg_range(owner_grp)}) [{task_lbl}]"
+            )
+        if rec_is_owner and frm_is_owner:
+            return (
+                f"{side_label} · Lệch ID/Frame: ID {wb_jid} ({_seg_range(rec_segs)}) "
+                f"≠ Frame {owner_grp[0].job_id} ({_seg_range(owner_grp)}) [{task_lbl}]"
+            )
+        return (
+            f"{side_label} · Sai ID Job: {wb_jid or '(trống)'} → {owner_grp[0].job_id} "
+            f"({_seg_range(owner_grp)}) [{task_lbl}]"
+        )
+    if rec_segs:
+        return f"{side_label} · Sai Frame: {sf}~{ef} → Job {wb_jid} ({_seg_range(rec_segs)}) [{task_lbl}]"
+    if owner_grp:
+        return (
+            f"{side_label} · Sai ID Job: {wb_jid or '(trống)'} → {owner_grp[0].job_id} "
+            f"({_seg_range(owner_grp)}) [{task_lbl}]"
+        )
+    return f"{side_label} · Frame {sf}~{ef} không thuộc Job nào [{task_lbl}]"
+
+
+def _diagnose_worklog_dist(
+    side_label: str,
+    wb: WorklogBlockRecord,
+    base_task: str,
+    is_reviewer: bool,
+    ann_keys: set,
+    insp_keys: set,
+    matched_rws: List[ReworkRecord],
+    matched_anns: List[WorklogBlockRecord],
+    person_blocks: List[WorklogBlockRecord],
+    all_role_blocks: List[WorklogBlockRecord],
+    dist_idx: _DistributionIndex,
+) -> str:
+    """
+    Diagnose Work_log vs Distribution Sheet mismatch using Work_log history (partial-job continuation aware)
+    and cross-file evidence (Review / WL Annotator) before ever concluding 'Sai Frame'.
+    """
+    if not dist_idx.jobs or wb.start_frame is None or wb.end_frame is None:
+        return ""
+    sf, ef = min(wb.start_frame, wb.end_frame), max(wb.start_frame, wb.end_frame)
+    wb_jid = wb.job_id or ""
+    raw_tn = _display_job_name(wb.job_name)
+
+    tn_segs = dist_idx.task_segments_by_name(wb.job_name, base_task)
+    mode_segs = dist_idx.mode_segments(base_task)
+    if tn_segs:
+        segs = tn_segs
+        rec_segs = [s for s in segs if wb_jid and s.job_id == wb_jid]
+    else:
+        rec_segs = (
+            dist_idx.job_segments_by_id(
+                wb_jid, base_task, ann_keys=ann_keys, insp_keys=insp_keys, sf=sf, ef=ef
+            )
+            if wb_jid
+            else []
+        )
+        segs = dist_idx.same_task_segments_for_seg(rec_segs[0]) if rec_segs else []
+
+    if not segs and not mode_segs:
+        return ""
+
+    # Valid check: recorded Job ID exists in resolved task and covers [sf, ef]
+    if rec_segs and _segs_cover(rec_segs, sf, ef):
+        if raw_tn and rec_segs[0].task_name and not _task_names_match(wb.job_name, rec_segs[0].task_name):
+            return f"{side_label} · Sai Task: '{raw_tn}' → '{rec_segs[0].task_name}' (Job {wb_jid})"
+        return ""
+
+    # Only Task Name wrong: same Job ID + frame range exists in another task within the same mode
+    if wb_jid and not rec_segs:
+        other_groups = [
+            grp for grp in dist_idx.group_by_job([s for s in mode_segs if s.job_id == wb_jid])
+            if _segs_cover(grp, sf, ef)
+        ]
+        if other_groups:
+            other_groups.sort(key=lambda grp: (
+                0 if (ann_keys and any(set(s.assignee_keys) & ann_keys for s in grp)) else 1,
+                0 if (insp_keys and any(set(s.reviewer_keys) & insp_keys for s in grp)) else 1,
+                grp[0].row_num,
+            ))
+            actual_tn = other_groups[0][0].task_name or other_groups[0][0].task_name_key
+            return f"{side_label} · Sai Task: '{raw_tn or '(trống)'}' → '{actual_tn}' (Job {wb_jid})"
+
+    # Check Work_log history coverage for recorded Job ID
+    if rec_segs:
+        person_logged, remaining, _target_total = _job_worklog_coverage(
+            rec_segs, wb_jid, wb.annotator_key, person_blocks, all_role_blocks, wb, is_reviewer=is_reviewer
+        )
+        rec_already_done = remaining == 0
+        rec_cannot_fit = person_logged > 0 and wb.frames > remaining
+        rec_exhausted = rec_already_done or rec_cannot_fit
+    else:
+        remaining = 0
+        rec_already_done = False
+        rec_cannot_fit = False
+        rec_exhausted = False
+
+    true_job_segs: Optional[List[DistributionJobRecord]] = None
+
+    # Source 1: Review cross-evidence
+    for rw in matched_rws:
+        if not rw.job_id or rw.job_id == wb_jid:
+            continue
+        if rw.start_frame is None or rw.end_frame is None:
+            continue
+        rw_sf, rw_ef = min(rw.start_frame, rw.end_frame), max(rw.start_frame, rw.end_frame)
+        if not (rw_sf <= sf and ef <= rw_ef):
+            continue
+        pref_tn = _clean_job_name(matched_anns[0].job_name) if matched_anns else _clean_job_name(wb.job_name)
+        rw_segs = dist_idx.job_segments_by_id(
+            rw.job_id, base_task, preferred_tn_key=pref_tn, ann_keys=ann_keys, insp_keys=insp_keys, sf=sf, ef=ef
+        )
+        if rw_segs and _segs_cover(rw_segs, sf, ef):
+            has_any_assignee = any(s.assignee_keys for s in rw_segs)
+            if not ann_keys or not has_any_assignee or any(set(s.assignee_keys) & ann_keys for s in rw_segs):
+                true_job_segs = rw_segs
+                break
+
+    # Source 2: WL Annotator cross-evidence (Reviewer Audit)
+    if true_job_segs is None and matched_anns:
+        for ann in matched_anns:
+            if ann.job_name and not _task_names_match(wb.job_name, ann.job_name):
+                ann_tn_segs = dist_idx.task_segments_by_name(ann.job_name, base_task)
+                ann_groups = [
+                    grp for grp in dist_idx.group_by_job(ann_tn_segs)
+                    if _segs_cover(grp, sf, ef)
+                    and not _range_already_logged_on_job(grp[0].job_id, sf, ef, person_blocks, wb)
+                ]
+                if ann_groups:
+                    ann_groups.sort(key=lambda grp: (
+                        0 if (ann_keys and any(set(s.assignee_keys) & ann_keys for s in grp)) else 1,
+                        0 if (insp_keys and any(set(s.reviewer_keys) & insp_keys for s in grp)) else 1,
+                        grp[0].row_num,
+                    ))
+                    true_job_segs = ann_groups[0]
+                    break
+            elif ann.job_id and ann.job_id != wb_jid:
+                ann_segs = dist_idx.job_segments_by_id(
+                    ann.job_id, base_task, ann_keys=ann_keys, insp_keys=insp_keys, sf=sf, ef=ef
+                )
+                if ann_segs and _segs_cover(ann_segs, sf, ef):
+                    true_job_segs = ann_segs
+                    break
+
+    # Source 3: Same-task and cross-task Distribution search using Work_log history
+    if true_job_segs is None and segs:
+        same_task_groups = [
+            grp for grp in dist_idx.group_by_job(segs)
+            if grp[0].job_id != wb_jid
+            and _segs_cover(grp, sf, ef)
+            and not _range_already_logged_on_job(grp[0].job_id, sf, ef, person_blocks, wb)
+        ]
+        if same_task_groups:
+            same_task_groups.sort(key=lambda grp: (
+                0 if (ann_keys and any(set(s.assignee_keys) & ann_keys for s in grp)) else 1,
+                0 if (insp_keys and any(set(s.reviewer_keys) & insp_keys for s in grp)) else 1,
+                grp[0].row_num,
+            ))
+            owner_grp = same_task_groups[0]
+            rec_is_owner = bool(rec_segs) and bool(ann_keys) and any(set(s.assignee_keys) & ann_keys for s in rec_segs)
+            if (not rec_segs) or rec_exhausted or not rec_is_owner:
+                true_job_segs = owner_grp
+
+    if true_job_segs is None and (rec_exhausted or not rec_segs) and mode_segs:
+        tiered: Dict[int, List[List[DistributionJobRecord]]] = defaultdict(list)
+        for grp in dist_idx.group_by_job(mode_segs):
+            gjid = grp[0].job_id
+            if gjid == wb_jid or not _segs_cover(grp, sf, ef):
+                continue
+            if _range_already_logged_on_job(gjid, sf, ef, person_blocks, wb):
+                continue
+            ann_match = bool(ann_keys) and any(set(s.assignee_keys) & ann_keys for s in grp)
+            insp_match = bool(insp_keys) and any(set(s.reviewer_keys) & insp_keys for s in grp)
+            if is_reviewer:
+                if ann_match and insp_match:
+                    tiered[0].append(grp)
+                elif ann_match:
+                    tiered[1].append(grp)
+                elif not ann_keys and insp_match:
+                    has_prior = any(
+                        (not _is_same_block(b, wb)) and b.job_id == gjid
+                        for b in person_blocks
+                    )
+                    if not has_prior:
+                        tiered[2].append(grp)
+            else:
+                if ann_match:
+                    tiered[0].append(grp)
+        for tier in sorted(tiered.keys()):
+            if len(tiered[tier]) == 1:
+                true_job_segs = tiered[tier][0]
+            break
+
+    if true_job_segs is not None:
+        true_tn = true_job_segs[0].task_name or true_job_segs[0].task_name_key
+        true_jid = true_job_segs[0].job_id
+        true_rng = _seg_range(true_job_segs)
+        tn_matches = (not raw_tn) or _task_names_match(wb.job_name, true_tn)
+        if (not tn_matches) and wb_jid != true_jid:
+            return (
+                f"{side_label} · Sai Task & ID Job: '{raw_tn}' ({wb_jid or '(trống)'}) "
+                f"→ '{true_tn}' ({true_jid}, {true_rng})"
+            )
+        if (not tn_matches) and wb_jid == true_jid:
+            return f"{side_label} · Sai Task: '{raw_tn}' → '{true_tn}' (Job {true_jid})"
+        return f"{side_label} · Sai ID Job: {wb_jid or '(trống)'} → {true_jid} ({true_rng}) [{true_tn}]"
+
+    # Guard: never blame Frame when the recorded Job ID is already exhausted in Work_log history
+    if rec_exhausted and rec_segs:
+        task_lbl = (rec_segs[0].task_name if rec_segs else "") or raw_tn or base_task
+        if rec_already_done:
+            return (
+                f"{side_label} · Sai Task/ID Job: '{raw_tn or task_lbl}' "
+                f"(Job {wb_jid}, {_seg_range(rec_segs)}) đã ghi đủ ở Work Log"
+            )
+        return (
+            f"{side_label} · Sai Task/ID Job: '{raw_tn or task_lbl}' "
+            f"(Job {wb_jid}, {_seg_range(rec_segs)}) chỉ còn {remaining} frame chưa ghi ở Work Log"
+        )
+
+    # Standard same-task fallback
+    owner_grp_fb: Optional[List[DistributionJobRecord]] = None
+    if segs:
+        fb_groups = [grp for grp in dist_idx.group_by_job(segs) if _segs_cover(grp, sf, ef)]
+        if not fb_groups:
+            fb_groups = [
+                grp for grp in dist_idx.group_by_job(segs)
+                if min(s.start_frame for s in grp) <= sf <= max(s.end_frame for s in grp)
+            ]
+        if fb_groups:
+            fb_groups.sort(key=lambda grp: (
+                0 if grp[0].job_id == wb_jid else 1,
+                0 if (ann_keys and any(set(s.assignee_keys) & ann_keys for s in grp)) else 1,
+                0 if (insp_keys and any(set(s.reviewer_keys) & insp_keys for s in grp)) else 1,
+                grp[0].row_num,
+            ))
+            owner_grp_fb = fb_groups[0]
+        task_lbl = segs[0].task_name or raw_tn or base_task
+        return _format_owner_fallback(side_label, wb_jid, sf, ef, task_lbl, rec_segs, owner_grp_fb, ann_keys)
+    return ""
+
+
+def _diagnose_review_dist(
+    rw: ReworkRecord,
+    base_task: str,
+    matched_wb: Optional[WorklogBlockRecord],
+    worker_blocks: List[WorklogBlockRecord],
+    all_worker_blocks: List[WorklogBlockRecord],
+    dist_idx: _DistributionIndex,
+) -> str:
+    """Diagnose a Review record's Job ID / Frame against Distribution Sheet using Work_log history."""
+    if not dist_idx.jobs or not rw.job_id or rw.start_frame is None or rw.end_frame is None:
+        return ""
+    rw_sf, rw_ef = min(rw.start_frame, rw.end_frame), max(rw.start_frame, rw.end_frame)
+    ann_keys = {rw.worker_key} if rw.worker_key else set()
+    pref_tn = _clean_job_name(matched_wb.job_name) if matched_wb is not None else ""
+    rec_segs = dist_idx.job_segments_by_id(
+        rw.job_id, base_task, preferred_tn_key=pref_tn, ann_keys=ann_keys, sf=rw_sf, ef=rw_ef
+    )
+    if rec_segs and _segs_cover(rec_segs, rw_sf, rw_ef):
+        return ""
+
+    # Cross-check against matched Work_log block
+    if matched_wb is not None and matched_wb.job_id and matched_wb.job_id != rw.job_id:
+        wb_tn_segs = dist_idx.task_segments_by_name(matched_wb.job_name, base_task)
+        if wb_tn_segs:
+            wb_dist = [s for s in wb_tn_segs if s.job_id == matched_wb.job_id]
+        else:
+            wb_dist = dist_idx.job_segments_by_id(
+                matched_wb.job_id, base_task, ann_keys=ann_keys, sf=rw_sf, ef=rw_ef
+            )
+        if wb_dist and _segs_cover(wb_dist, rw_sf, rw_ef):
+            tn = wb_dist[0].task_name or wb_dist[0].task_name_key
+            return f"Review · Sai ID Job: {rw.job_id} → {wb_dist[0].job_id} ({_seg_range(wb_dist)}) [{tn}]"
+
+    segs = dist_idx.same_task_segments_for_seg(rec_segs[0]) if rec_segs else []
+    mode_segs = dist_idx.mode_segments(base_task)
+
+    if rec_segs:
+        person_logged, remaining, _target_total = _job_worklog_coverage(
+            rec_segs, rw.job_id, rw.worker_key, worker_blocks, all_worker_blocks, matched_wb, is_reviewer=False
+        )
+        rec_already_done = remaining == 0
+        rec_cannot_fit = person_logged > 0 and rw.frames > remaining
+        rec_exhausted = rec_already_done or rec_cannot_fit
+    else:
+        remaining = 0
+        rec_already_done = False
+        rec_cannot_fit = False
+        rec_exhausted = False
+
+    if rec_exhausted and mode_segs:
+        cands = [
+            grp for grp in dist_idx.group_by_job(mode_segs)
+            if grp[0].job_id != rw.job_id
+            and _segs_cover(grp, rw_sf, rw_ef)
+            and ann_keys and any(set(s.assignee_keys) & ann_keys for s in grp)
+            and not _range_already_logged_on_job(grp[0].job_id, rw_sf, rw_ef, worker_blocks, matched_wb)
+        ]
+        if len(cands) == 1:
+            true_segs = cands[0]
+            tn = true_segs[0].task_name or true_segs[0].task_name_key
+            return f"Review · Sai ID Job: {rw.job_id} → {true_segs[0].job_id} ({_seg_range(true_segs)}) [{tn}]"
+        if rec_segs:
+            task_lbl = rec_segs[0].task_name or base_task
+            if rec_already_done:
+                return f"Review · Sai Task/ID Job: '{task_lbl}' (Job {rw.job_id}, {_seg_range(rec_segs)}) đã ghi đủ ở Work Log"
+            return (
+                f"Review · Sai Task/ID Job: '{task_lbl}' (Job {rw.job_id}, {_seg_range(rec_segs)}) "
+                f"chỉ còn {remaining} frame chưa ghi ở Work Log"
+            )
+
+    if not segs:
+        return ""
+    fb_groups = [grp for grp in dist_idx.group_by_job(segs) if _segs_cover(grp, rw_sf, rw_ef)]
+    if not fb_groups:
+        fb_groups = [
+            grp for grp in dist_idx.group_by_job(segs)
+            if min(s.start_frame for s in grp) <= rw_sf <= max(s.end_frame for s in grp)
+        ]
+    owner_grp_fb = None
+    if fb_groups:
+        fb_groups.sort(key=lambda grp: (
+            0 if grp[0].job_id == rw.job_id else 1,
+            0 if (ann_keys and any(set(s.assignee_keys) & ann_keys for s in grp)) else 1,
+            grp[0].row_num,
+        ))
+        owner_grp_fb = fb_groups[0]
+    task_lbl = segs[0].task_name or base_task
+    return _format_owner_fallback("Review", rw.job_id, rw_sf, rw_ef, task_lbl, rec_segs, owner_grp_fb, ann_keys)
+
+
 def _match_blocks_with_frame_ranges(
     ds: LoadedDataset,
     start_date: datetime.date,
@@ -1914,183 +2622,56 @@ def _match_blocks_with_frame_ranges(
                 rw_agg_all[key][4] += rec.err_first_bbox
                 rw_agg_all[key][5] += rec.err_second_bbox
 
-    # Index Distribution Sheet jobs by Job ID (merging multiple frame segments under the same Job ID),
-    # by CVAT Task ID (/tasks/<id>), and by normalized Task Name
-    dist_by_id: Dict[str, DistributionJobRecord] = {}
-    dist_by_cvat_task: Dict[str, List[DistributionJobRecord]] = defaultdict(list)
-    dist_by_task: Dict[str, List[DistributionJobRecord]] = defaultdict(list)
-    for dj in ds.distribution_jobs:
-        if dj.job_id in dist_by_id:
-            prev = dist_by_id[dj.job_id]
-            merged_keys = list(prev.assignee_keys)
-            for k in dj.assignee_keys:
-                if k not in merged_keys:
-                    merged_keys.append(k)
-            dist_by_id[dj.job_id] = DistributionJobRecord(
-                sheet_name=prev.sheet_name,
-                row_num=prev.row_num,
-                task_name=prev.task_name or dj.task_name,
-                task_name_key=prev.task_name_key or dj.task_name_key,
-                job_url=prev.job_url,
-                job_id=prev.job_id,
-                start_frame=min(prev.start_frame, dj.start_frame),
-                end_frame=max(prev.end_frame, dj.end_frame),
-                assignee_raw=prev.assignee_raw,
-                assignee_keys=tuple(merged_keys),
-                cvat_task_id=prev.cvat_task_id or dj.cvat_task_id,
-            )
-        else:
-            dist_by_id[dj.job_id] = dj
-        if dj.cvat_task_id:
-            dist_by_cvat_task[dj.cvat_task_id].append(dj)
-        if dj.task_name_key:
-            dist_by_task[dj.task_name_key].append(dj)
-
-    def _same_task_jobs_for(recorded_id: str, fallback_tn_key: str) -> List[DistributionJobRecord]:
-        """Return ONLY Distribution jobs belonging to the EXACT SAME Task (never cross-task!)."""
-        rec_dist = dist_by_id.get(recorded_id) if recorded_id else None
-        if rec_dist is not None:
-            if rec_dist.cvat_task_id and rec_dist.cvat_task_id in dist_by_cvat_task:
-                return dist_by_cvat_task[rec_dist.cvat_task_id]
-            if rec_dist.task_name_key and rec_dist.task_name_key in dist_by_task:
-                return dist_by_task[rec_dist.task_name_key]
-        if fallback_tn_key and fallback_tn_key in dist_by_task:
-            return dist_by_task[fallback_tn_key]
-        return []
-
-    def _find_frame_dist(
-        task_jobs: List[DistributionJobRecord],
-        recorded_id: str,
-        annotator_key: str,
-        sf: int,
-        ef: int,
-    ) -> Optional[DistributionJobRecord]:
-        if not task_jobs:
-            return None
-        hits = [d for d in task_jobs if d.start_frame <= sf and ef <= d.end_frame]
-        if not hits:
-            hits = [d for d in task_jobs if d.start_frame <= sf <= d.end_frame]
-        if not hits:
-            return None
-        return (
-            next((d for d in hits if d.job_id == recorded_id), None)
-            or next((d for d in hits if annotator_key and annotator_key in d.assignee_keys), None)
-            or hits[0]
-        )
-
-    def _resolve_dist_task_key(wb: WorklogBlockRecord, matched_rws: List[ReworkRecord]) -> str:
-        if not dist_by_task:
-            return ""
-        raw_k = normalize_job_name(wb.job_name)
-        if raw_k and raw_k in dist_by_task:
-            return raw_k
-        # Try stripping leading mode prefix (e.g. "OD_HOPJT_#2" -> "HOPJT_#2") or unique suffix match
-        if raw_k:
-            for pfx in ("OD_", "PFE_", "SSEG_", "ANPR_"):
-                if raw_k.startswith(pfx) and raw_k[len(pfx):] in dist_by_task:
-                    return raw_k[len(pfx):]
-            sub_hits = [k for k in dist_by_task if k in raw_k or raw_k in k]
-            if len(sub_hits) == 1:
-                return sub_hits[0]
-        # Fallback: infer Task Name from recorded Job ID in Work Log or Review
-        if wb.job_id and wb.job_id in dist_by_id:
-            return dist_by_id[wb.job_id].task_name_key
-        for rw in matched_rws:
-            if rw.job_id and rw.job_id in dist_by_id:
-                return dist_by_id[rw.job_id].task_name_key
-        return ""
-
-    def _diagnose_dist_mismatch(
-        side_label: str,
-        recorded_id: str,
-        annotator_key: str,
-        sf: int,
-        ef: int,
-        frame_dist: Optional[DistributionJobRecord],
-    ) -> str:
-        rec_dist = dist_by_id.get(recorded_id) if recorded_id else None
-
-        # If [sf, ef] is already inside the recorded Job ID's own Distribution frame range -> 100% VALID!
-        if rec_dist is not None and rec_dist.start_frame <= sf and ef <= rec_dist.end_frame:
-            return ""
-
-        # Case 1: Both recorded ID and frame range resolve to Distribution jobs (guaranteed SAME task!)
-        if rec_dist is not None and frame_dist is not None:
-            if rec_dist.job_id == frame_dist.job_id:
-                return ""
-            rec_is_owner = bool(annotator_key and annotator_key in rec_dist.assignee_keys)
-            frm_is_owner = bool(annotator_key and annotator_key in frame_dist.assignee_keys)
-            if rec_is_owner and not frm_is_owner:
-                # Recorded Job ID IS assigned to this annotator -> ID is RIGHT, Frame is WRONG!
-                return (
-                    f"{side_label} · Sai Frame: {sf}~{ef} → ID {rec_dist.job_id} "
-                    f"({rec_dist.start_frame}~{rec_dist.end_frame}) [{rec_dist.task_name}]"
-                )
-            if frm_is_owner and not rec_is_owner:
-                # Frame's Job IS assigned to this annotator -> Frame is RIGHT, Job ID is WRONG!
-                return (
-                    f"{side_label} · Sai ID Job: {rec_dist.job_id} → {frame_dist.job_id} "
-                    f"({frame_dist.start_frame}~{frame_dist.end_frame}) [{frame_dist.task_name}]"
-                )
-            if rec_is_owner and frm_is_owner:
-                # Same annotator owns both jobs -> flag clearly that ID and Frame disagree
-                return (
-                    f"{side_label} · Lệch ID/Frame: ID {rec_dist.job_id} ({rec_dist.start_frame}~{rec_dist.end_frame}) "
-                    f"≠ Frame {frame_dist.job_id} ({frame_dist.start_frame}~{frame_dist.end_frame}) [{frame_dist.task_name}]"
-                )
-            # Neither has assignee match -> fallback to Job ID mismatch warning
-            return (
-                f"{side_label} · Sai ID Job: {rec_dist.job_id} → {frame_dist.job_id} "
-                f"({frame_dist.start_frame}~{frame_dist.end_frame}) [{frame_dist.task_name}]"
-            )
-
-        # Case 2: Recorded ID is valid in Distribution, but frame [sf, ef] falls outside ALL jobs in that task
-        if rec_dist is not None and frame_dist is None:
-            return (
-                f"{side_label} · Sai Frame: {sf}~{ef} → ID {rec_dist.job_id} "
-                f"({rec_dist.start_frame}~{rec_dist.end_frame}) [{rec_dist.task_name}]"
-            )
-
-        # Case 3: Recorded ID missing/unknown, but frame matches a known Distribution job in the same task
-        if rec_dist is None and frame_dist is not None:
-            return (
-                f"{side_label} · Sai ID Job: {recorded_id or '(trống)'} → {frame_dist.job_id} "
-                f"({frame_dist.start_frame}~{frame_dist.end_frame}) [{frame_dist.task_name}]"
-            )
-        return ""
+    dist_idx = _DistributionIndex(ds.distribution_jobs)
+    # Full worker Work_log history (unfiltered by date or selected_annotators) for coverage checks
+    wl_all_by_person_family: Dict[Tuple[str, str], List[WorklogBlockRecord]] = defaultdict(list)
+    wl_all_by_family: Dict[str, List[WorklogBlockRecord]] = defaultdict(list)
+    for b in ds.worklog_blocks:
+        fam = dist_idx.mode_family(b.task)
+        wl_all_by_person_family[(b.annotator_key, fam)].append(b)
+        wl_all_by_family[fam].append(b)
 
     def _check_dist_job_ids(wb: WorklogBlockRecord, matched_rws: List[ReworkRecord]) -> str:
-        if not ds.distribution_jobs or wb.start_frame is None or wb.end_frame is None:
+        if not dist_idx.jobs or wb.start_frame is None or wb.end_frame is None:
             return ""
-        fallback_tn = _resolve_dist_task_key(wb, matched_rws)
-
-        sf, ef = wb.start_frame, wb.end_frame
-        if sf > ef:
-            sf, ef = ef, sf
+        base_task = strip_rew_suffix(wb.task)
+        fam = dist_idx.mode_family(base_task)
+        person_blocks = wl_all_by_person_family.get((wb.annotator_key, fam), [])
+        all_role_blocks = wl_all_by_family.get(fam, [])
+        ann_keys = {wb.annotator_key} if wb.annotator_key else set()
 
         issues: List[str] = []
-        wl_task_jobs = _same_task_jobs_for(wb.job_id, fallback_tn)
-        if wl_task_jobs:
-            wl_frame_dist = _find_frame_dist(wl_task_jobs, wb.job_id, wb.annotator_key, sf, ef)
-            wl_issue = _diagnose_dist_mismatch("Work Log", wb.job_id, wb.annotator_key, sf, ef, wl_frame_dist)
-            if wl_issue:
-                issues.append(wl_issue)
+        wl_issue = _diagnose_worklog_dist(
+            side_label="Work Log",
+            wb=wb,
+            base_task=base_task,
+            is_reviewer=False,
+            ann_keys=ann_keys,
+            insp_keys=set(),
+            matched_rws=matched_rws,
+            matched_anns=[],
+            person_blocks=person_blocks,
+            all_role_blocks=all_role_blocks,
+            dist_idx=dist_idx,
+        )
+        if wl_issue:
+            issues.append(wl_issue)
 
-        seen_rw_jids = []
+        seen_rw_jids = set()
         for rw in matched_rws:
-            if rw.job_id and rw.job_id not in seen_rw_jids:
-                seen_rw_jids.append(rw.job_id)
-        for rw_jid in seen_rw_jids:
-            rw_sf = matched_rws[0].start_frame if matched_rws and matched_rws[0].start_frame is not None else sf
-            rw_ef = matched_rws[0].end_frame if matched_rws and matched_rws[0].end_frame is not None else ef
-            if rw_sf > rw_ef:
-                rw_sf, rw_ef = rw_ef, rw_sf
-            rw_task_jobs = _same_task_jobs_for(rw_jid, fallback_tn)
-            if rw_task_jobs:
-                rw_frame_dist = _find_frame_dist(rw_task_jobs, rw_jid, wb.annotator_key, rw_sf, rw_ef)
-                rw_issue = _diagnose_dist_mismatch("Review", rw_jid, wb.annotator_key, rw_sf, rw_ef, rw_frame_dist)
-                if rw_issue:
-                    issues.append(rw_issue)
+            if not rw.job_id or rw.job_id in seen_rw_jids:
+                continue
+            seen_rw_jids.add(rw.job_id)
+            rw_issue = _diagnose_review_dist(
+                rw=rw,
+                base_task=base_task,
+                matched_wb=wb,
+                worker_blocks=person_blocks,
+                all_worker_blocks=all_role_blocks,
+                dist_idx=dist_idx,
+            )
+            if rw_issue:
+                issues.append(rw_issue)
 
         return " | ".join(issues)
 
@@ -2448,7 +3029,7 @@ def _match_blocks_with_frame_ranges(
         ))
 
     # 5. Audit unmatched Review (Inspection) records in [start_date, end_date] against Distribution Sheet
-    if ds.distribution_jobs:
+    if dist_idx.jobs:
         for r in ds.rework_records:
             if id(r) in matched_rw_ids:
                 continue
@@ -2459,14 +3040,16 @@ def _match_blocks_with_frame_ranges(
             r_dt = r.date_work or r.date_inspect
             if r_dt is None or not (start_date <= r_dt <= end_date):
                 continue
-            task_jobs = _same_task_jobs_for(r.job_id, "")
-            if not task_jobs:
-                continue
-            rw_sf, rw_ef = r.start_frame, r.end_frame
-            if rw_sf > rw_ef:
-                rw_sf, rw_ef = rw_ef, rw_sf
-            rw_frame_dist = _find_frame_dist(task_jobs, r.job_id, r.worker_key, rw_sf, rw_ef)
-            rw_issue = _diagnose_dist_mismatch("Review", r.job_id, r.worker_key, rw_sf, rw_ef, rw_frame_dist)
+            base_task = strip_rew_suffix(r.task)
+            fam = dist_idx.mode_family(base_task)
+            rw_issue = _diagnose_review_dist(
+                rw=r,
+                base_task=base_task,
+                matched_wb=None,
+                worker_blocks=wl_all_by_person_family.get((r.worker_key, fam), []),
+                all_worker_blocks=wl_all_by_family.get(fam, []),
+                dist_idx=dist_idx,
+            )
             if rw_issue:
                 wt_key = (r.worker_key, r.task)
                 diffs_by_ann_task[wt_key].append(DailyDiffRecord(
@@ -2545,118 +3128,17 @@ def _build_reviewer_audit(
     for ab in ds.worklog_blocks:
         ann_blocks_by_task[strip_rew_suffix(ab.task)].append(ab)
 
-    # Distribution segments indexed per TASK (each sheet = 1 mode; TASK NAME = 1 CVAT task).
-    # Job IDs can repeat across sheets/servers, so ALWAYS scope lookups to the same task first.
-    dist_by_tn: Dict[str, List[DistributionJobRecord]] = defaultdict(list)
-    dist_by_sheet: Dict[str, List[DistributionJobRecord]] = defaultdict(list)
-    for dj in ds.distribution_jobs:
-        if dj.task_name_key:
-            dist_by_tn[dj.task_name_key].append(dj)
-        dist_by_sheet[str(dj.sheet_name).strip().upper()].append(dj)
-
-    def _dist_task_segments(wb_blk: WorklogBlockRecord, base_task: str) -> List[DistributionJobRecord]:
-        # 1. Prefer resolving by Job/Task Name first so we always check against the right task
-        tn = normalize_job_name(wb_blk.job_name)
-        if tn and tn in dist_by_tn:
-            return dist_by_tn[tn]
-        if tn:
-            for pfx in ("OD_", "PFE_", "SSEG_", "ANPR_", "PPE_", "DPM_"):
-                if tn.startswith(pfx) and tn[len(pfx):] in dist_by_tn:
-                    return dist_by_tn[tn[len(pfx):]]
-            hits = [k for k in dist_by_tn if k in tn or tn in k]
-            if len(hits) == 1:
-                return dist_by_tn[hits[0]]
-        # 2. Fallback: resolve by recorded Job ID inside the same mode sheet (when col E Job Name is empty/unrecognized)
-        sheet_segs = dist_by_sheet.get(base_task, [])
-        if wb_blk.job_id and sheet_segs:
-            same_id = [s for s in sheet_segs if s.job_id == wb_blk.job_id]
-            if same_id:
-                ctid = same_id[0].cvat_task_id
-                tkey = same_id[0].task_name_key
-                return [s for s in sheet_segs if (ctid and s.cvat_task_id == ctid) or (not ctid and s.task_name_key == tkey)]
-        return []
-
-    def _seg_range(segs: List[DistributionJobRecord]) -> str:
-        return f"{min(s.start_frame for s in segs)}~{max(s.end_frame for s in segs)}"
-
-    def _check_reviewer_dist(
-        wb_blk: WorklogBlockRecord, base_task: str, ann_keys: set
-    ) -> List[str]:
-        if not ds.distribution_jobs or wb_blk.start_frame is None or wb_blk.end_frame is None:
-            return []
-        segs = _dist_task_segments(wb_blk, base_task)
-        if not segs:
-            return []
-        sf, ef = min(wb_blk.start_frame, wb_blk.end_frame), max(wb_blk.start_frame, wb_blk.end_frame)
-        task_lbl = segs[0].task_name or base_task
-        rec_segs = [s for s in segs if wb_blk.job_id and s.job_id == wb_blk.job_id]
-        # Segments (rows) in this task that physically contain the frames
-        owner_segs = [s for s in segs if s.start_frame <= sf <= s.end_frame]
-        owner_segs.sort(key=lambda s: (
-            0 if s.job_id == wb_blk.job_id else 1,
-            0 if (ann_keys and set(s.assignee_keys) & ann_keys) else 1,
-        ))
-        owner = owner_segs[0] if owner_segs else None
-
-        issues: List[str] = []
-        id_ok = bool(rec_segs) and any(s.start_frame <= sf <= s.end_frame for s in rec_segs) and any(
-            s.start_frame <= ef <= s.end_frame for s in rec_segs
-        )
-        frame_wrong = False
-        if not id_ok:
-            if not rec_segs and wb_blk.job_id:
-                sheet_segs = dist_by_sheet.get(base_task, [])
-                other_segs = [s for s in sheet_segs if s.job_id == wb_blk.job_id]
-                if other_segs and any(s.start_frame <= sf <= s.end_frame for s in other_segs) and any(
-                    s.start_frame <= ef <= s.end_frame for s in other_segs
-                ):
-                    actual_tn = other_segs[0].task_name or other_segs[0].task_name_key
-                    raw_first = str(wb_blk.job_name or "").splitlines()[0].strip() if wb_blk.job_name else "(trống)"
-                    issues.append(
-                        f"WL Inspector · Sai Task: '{raw_first}' → '{actual_tn}' (Job {wb_blk.job_id})"
-                    )
-                    return issues
-            rec_is_ann = bool(ann_keys) and any(set(s.assignee_keys) & ann_keys for s in rec_segs)
-            frm_is_ann = owner is not None and bool(ann_keys) and bool(set(owner.assignee_keys) & ann_keys)
-            if rec_segs and rec_is_ann and not frm_is_ann:
-                # Job ID belongs to the annotator -> ID right, Start/End frame typed wrong
-                frame_wrong = True
-                issues.append(
-                    f"WL Inspector · Sai Frame: {sf}~{ef} → Job {wb_blk.job_id} ({_seg_range(rec_segs)}) [{task_lbl}]"
-                )
-            elif owner is not None and owner.job_id != wb_blk.job_id:
-                rec_txt = wb_blk.job_id or "(trống)"
-                issues.append(
-                    f"WL Inspector · Sai ID Job: {rec_txt} → {owner.job_id} ({owner.start_frame}~{owner.end_frame}) [{task_lbl}]"
-                )
-            elif rec_segs:
-                frame_wrong = True
-                issues.append(
-                    f"WL Inspector · Sai Frame: {sf}~{ef} → Job {wb_blk.job_id} ({_seg_range(rec_segs)}) [{task_lbl}]"
-                )
-            elif owner is None:
-                issues.append(f"WL Inspector · Frame {sf}~{ef} không thuộc Job nào [{task_lbl}]")
-        elif wb_blk.job_name and task_lbl:
-            # Job ID & Frame match Distribution, verify Task Name matches too
-            wb_tn = _clean_tn(wb_blk.job_name)
-            dist_tn = _clean_tn(task_lbl)
-            wb_tn_nopfx = wb_tn
-            for pfx in ("OD_", "PFE_", "SSEG_", "ANPR_", "PPE_", "DPM_"):
-                if wb_tn_nopfx.startswith(pfx):
-                    wb_tn_nopfx = wb_tn_nopfx[len(pfx):]
-                    break
-            if wb_tn and dist_tn and wb_tn != dist_tn and wb_tn_nopfx != dist_tn and dist_tn not in wb_tn and wb_tn not in dist_tn:
-                raw_first = str(wb_blk.job_name).splitlines()[0].strip()
-                issues.append(
-                    f"WL Inspector · Sai Task: '{raw_first}' → '{task_lbl}' (Job {wb_blk.job_id})"
-                )
-
-        return issues
+    dist_idx = _DistributionIndex(ds.distribution_jobs)
+    # Full Reviewer Work_log history (unfiltered by date or selected_tasks) for coverage checks
+    rev_all_by_person_family: Dict[Tuple[str, str], List[WorklogBlockRecord]] = defaultdict(list)
+    rev_all_by_family: Dict[str, List[WorklogBlockRecord]] = defaultdict(list)
+    for wb in ds.reviewer_worklog_blocks:
+        fam = dist_idx.mode_family(wb.task)
+        rev_all_by_person_family[(wb.annotator_key, fam)].append(wb)
+        rev_all_by_family[fam].append(wb)
 
     def _clean_tn(s: str) -> str:
-        first = str(s or "").split("\n")[0]
-        first = re.sub(r"\([^)]*\)", "", first)
-        return normalize_job_name(first)
+        return _clean_job_name(s)
 
     def _tiered_match(
         wb_blk: WorklogBlockRecord,
@@ -2666,25 +3148,31 @@ def _build_reviewer_audit(
         reserved_ids: Optional[set] = None,
         single: bool = False,
         max_tier: int = 5,
+        alt_job_ids: Optional[set] = None,
     ):
         """
         Match a Reviewer WL block against candidates (Rework rows or Annotator WL blocks) strictly by
         Task, Job ID, Frame Start/End, Frames & BBOX from Note (never using date as a match condition):
-          1. Exact Start/End + same Job ID
-          2. Exact Start/End + same task name (or Job ID missing / task name unknown)
-          3. Overlapping frames + same Job ID (unclaimed/unreserved)
-          4. Strict Start/End typo fallback: same Job ID + exact Frames + exact BBOX (>0) (unclaimed/unreserved)
-          5. Overlapping frames + same task name (unclaimed/unreserved)
+          1. Exact Start/End + same Job ID (or confirmed alt Job ID from Review)
+          2. Exact Start/End + same task name (no conflicting Job ID), else exact Frames+BBOX (>0),
+             else exact Start/End + same task name / unknown ID or task name
+          3. Overlapping frames + same Job ID (or alt Job ID) (unclaimed/unreserved)
+          4. Strict Start/End typo fallback: same Job ID (or alt Job ID) + exact Frames + exact BBOX (>0)
+          5. Overlapping frames + same task name without conflicting Job ID (unclaimed/unreserved)
         Returns (matched_list, tier).
         """
         sf, ef = wb_blk.start_frame, wb_blk.end_frame
         wid = wb_blk.job_id
+        alt_ids = alt_job_ids or set()
         wtn = _clean_tn(wb_blk.job_name)
         res_set = reserved_ids or set()
         used_set = used_ids or set()
 
         def same_id(c) -> bool:
             return bool(wid and c.job_id and c.job_id == wid)
+
+        def same_alt_id(c) -> bool:
+            return bool(alt_ids and c.job_id and c.job_id in alt_ids)
 
         def same_tn(c) -> bool:
             t = get_tn(c)
@@ -2693,6 +3181,18 @@ def _build_reviewer_audit(
         def tn_unknown(c) -> bool:
             t = get_tn(c)
             return not wtn or not t or not wid or not c.job_id
+
+        def exact_vals(c) -> bool:
+            return (
+                wb_blk.frames > 0
+                and abs(c.frames - wb_blk.frames) <= 1e-6
+                and wb_blk.bbox > 0
+                and c.bbox > 0
+                and abs(c.bbox - wb_blk.bbox) <= 1e-6
+            )
+
+        def no_id_conflict(c) -> bool:
+            return (not wid) or (not c.job_id) or (c.job_id == wid) or (c.job_id in alt_ids)
 
         def has_rng(c) -> bool:
             return c.start_frame is not None and c.end_frame is not None
@@ -2714,37 +3214,55 @@ def _build_reviewer_audit(
             return [min(lst, key=_key)]
 
         if sf is None or ef is None:
-            if wid and max_tier >= 4:
+            if (wid or alt_ids) and max_tier >= 4:
                 free_id = [c for c in cands if same_id(c) and is_free(c)]
-                return pick(free_id), 4
+                if free_id:
+                    return pick(free_id), 4
+                free_alt = [c for c in cands if same_alt_id(c) and is_free(c)]
+                if free_alt:
+                    return pick(free_alt), 4
             return [], 0
         exact = [c for c in cands if c.start_frame == sf and c.end_frame == ef]
         t1 = [c for c in exact if same_id(c)]
         if t1:
             return pick(t1), 1
+        t1b = [c for c in exact if same_alt_id(c)]
+        if t1b:
+            return pick(t1b), 1
         if max_tier < 2:
             return [], 0
-        t2 = [c for c in exact if same_tn(c) or tn_unknown(c)]
-        if t2:
-            return pick(t2), 2
+        t2a = [c for c in exact if no_id_conflict(c) and (same_tn(c) or tn_unknown(c))]
+        if t2a:
+            return pick(t2a), 2
+        t2b = [c for c in exact if exact_vals(c)]
+        if t2b:
+            return pick(t2b), 2
+        t2c = [c for c in exact if same_tn(c) or tn_unknown(c)]
+        if t2c:
+            return pick(t2c), 2
         if max_tier < 3:
             return [], 0
         t3 = [c for c in cands if has_rng(c) and is_free(c) and same_id(c) and max(sf, c.start_frame) <= min(ef, c.end_frame)]
         if t3:
             return t3, 3
+        t3b = [c for c in cands if has_rng(c) and is_free(c) and same_alt_id(c) and max(sf, c.start_frame) <= min(ef, c.end_frame)]
+        if t3b:
+            return t3b, 3
         if max_tier < 4:
             return [], 0
-        t4 = [
-            c for c in cands
-            if same_id(c) and is_free(c)
-            and wb_blk.frames > 0 and abs(c.frames - wb_blk.frames) <= 1e-6
-            and wb_blk.bbox > 0 and c.bbox > 0 and abs(c.bbox - wb_blk.bbox) <= 1e-6
-        ]
+        t4 = [c for c in cands if same_id(c) and is_free(c) and exact_vals(c)]
         if t4:
             return pick(t4), 4
+        t4b = [c for c in cands if same_alt_id(c) and is_free(c) and exact_vals(c)]
+        if t4b:
+            return pick(t4b), 4
         if max_tier < 5:
             return [], 0
-        t5 = [c for c in cands if has_rng(c) and is_free(c) and same_tn(c) and max(sf, c.start_frame) <= min(ef, c.end_frame)]
+        t5 = [
+            c for c in cands
+            if has_rng(c) and is_free(c) and same_tn(c) and no_id_conflict(c)
+            and max(sf, c.start_frame) <= min(ef, c.end_frame)
+        ]
         if t5:
             return t5, 5
         return [], 0
@@ -2824,9 +3342,20 @@ def _build_reviewer_audit(
 
         matched_rws, rw_tier = rev_rw_matches.get(idx_wb, ([], 0))
 
-        # Match against Annotator Work Log (same mode, across ALL dates; scoped by Job ID / task name)
+        # Match against Annotator Work Log (same mode, across ALL dates; scoped by Review worker & Job ID first)
         ann_cands = ann_blocks_by_task.get(base_task, [])
-        matched_anns, ann_tier = _tiered_match(wb, ann_cands, lambda a: _clean_tn(a.job_name))
+        rw_workers = {c.worker_key for c in matched_rws if c.worker_key}
+        rw_jids = {c.job_id for c in matched_rws if c.job_id}
+        matched_anns, ann_tier = [], 0
+        if rw_workers:
+            worker_cands = [a for a in ann_cands if a.annotator_key in rw_workers]
+            matched_anns, ann_tier = _tiered_match(
+                wb, worker_cands, lambda a: _clean_tn(a.job_name), alt_job_ids=rw_jids
+            )
+        if not matched_anns:
+            matched_anns, ann_tier = _tiered_match(
+                wb, ann_cands, lambda a: _clean_tn(a.job_name), alt_job_ids=rw_jids
+            )
 
         rw_fr = sum(c.frames for c in matched_rws)
         rw_bb = sum(c.bbox for c in matched_rws)
@@ -2877,10 +3406,23 @@ def _build_reviewer_audit(
             reasons.append("Không tìm thấy block tương ứng ở WL Annotator")
 
         ann_keys = {a.annotator_key for a in matched_anns} | {c.worker_key for c in matched_rws}
-        dist_issues = _check_reviewer_dist(wb, base_task, ann_keys)
-        if dist_issues:
+        fam = dist_idx.mode_family(base_task)
+        dist_issue = _diagnose_worklog_dist(
+            side_label="WL Inspector",
+            wb=wb,
+            base_task=base_task,
+            is_reviewer=True,
+            ann_keys=ann_keys,
+            insp_keys={wb.annotator_key},
+            matched_rws=matched_rws,
+            matched_anns=matched_anns,
+            person_blocks=rev_all_by_person_family.get((wb.annotator_key, fam), []),
+            all_role_blocks=rev_all_by_family.get(fam, []),
+            dist_idx=dist_idx,
+        )
+        if dist_issue:
             kind = "mismatch"
-            reasons.extend(dist_issues)
+            reasons.append(dist_issue)
 
         if kind != "ok":
             diffs_by_it[it_key].append(ReviewerDiffRecord(

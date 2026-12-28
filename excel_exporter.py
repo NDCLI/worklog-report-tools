@@ -713,6 +713,10 @@ def _write_audit_and_notes_sheet(wb: openpyxl.Workbook, report: ReportResult):
                 kind_lbl = "⏳ Chưa nhập BBOX"
             elif is_pend:
                 kind_lbl = "⏳ Chưa có data"
+            elif d.is_task_name_mismatch and d.is_job_id_mismatch:
+                kind_lbl = "⚠ SAI TASK / ID"
+            elif d.is_task_name_mismatch:
+                kind_lbl = "⚠ SAI TASK"
             elif d.is_dist_frame_mismatch:
                 kind_lbl = "⚠ SAI FRAME"
             elif d.is_job_id_mismatch:

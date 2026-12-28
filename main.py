@@ -87,7 +87,7 @@ from updater import (
 
 
 APP_NAME = "Annotator & Inspector Report"
-APP_VERSION = "2.19"
+APP_VERSION = "2.20"
 
 DEFAULT_SP_WL_URL = (
     "https://hanwhaworkplace.sharepoint.com/:x:/r/sites/HVV-AILabAnnotation/"
@@ -279,7 +279,10 @@ def _merge_job_id_diff_rows(diffs: List[DailyDiffRecord]) -> List[DailyDiffRecor
     for i, diff in enumerate(diffs):
         if (
             diff.is_pending
-            or not diff.reason.startswith("Sai ID Job Work Log:")
+            or not (
+                diff.reason.startswith("Work Log · Sai ID Job:")
+                or diff.reason.startswith("Sai ID Job Work Log:")
+            )
             or " | " in diff.reason
         ):
             continue
@@ -3033,6 +3036,10 @@ class MainWindow(QMainWindow):
                 kind_lbl = "⏳ Chưa nhập BBOX"
             elif is_pend:
                 kind_lbl = "⏳ Chưa có data"
+            elif d.is_task_name_mismatch and d.is_job_id_mismatch:
+                kind_lbl = "⚠ SAI TASK / ID"
+            elif d.is_task_name_mismatch:
+                kind_lbl = "⚠ SAI TASK"
             elif d.is_dist_frame_mismatch:
                 kind_lbl = "⚠ SAI FRAME"
             elif d.is_job_id_mismatch:
@@ -3095,7 +3102,18 @@ class MainWindow(QMainWindow):
             is_pend = d.is_pending
             bg = t["accent_soft"] if is_pend else t["warn_soft"]
             accent_fg = t["accent_text"] if is_pend else t["warn"]
-            kind_lbl = "⏳ Chưa có data" if is_pend else "⚠ KHÔNG KHỚP"
+            if is_pend:
+                kind_lbl = "⏳ Chưa có data"
+            elif d.is_task_name_mismatch and d.is_job_id_mismatch:
+                kind_lbl = "⚠ SAI TASK / ID"
+            elif d.is_task_name_mismatch:
+                kind_lbl = "⚠ SAI TASK"
+            elif d.is_dist_frame_mismatch:
+                kind_lbl = "⚠ SAI FRAME"
+            elif d.is_job_id_mismatch:
+                kind_lbl = "⚠ SAI ID JOB"
+            else:
+                kind_lbl = "⚠ KHÔNG KHỚP"
             rw_dt_str = d.rw_date.strftime("%Y-%m-%d") if d.rw_date else "—"
             wl_s = f"{_fmt_int(d.wl_frames)} / {_fmt_int(d.wl_bbox)}" if (d.wl_frames or d.wl_bbox) else "—"
             rw_s = f"{_fmt_int(d.rw_frames)} / {_fmt_int(d.rw_bbox)}" if (d.rw_frames or d.rw_bbox) else "—"
