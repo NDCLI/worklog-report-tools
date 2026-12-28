@@ -127,7 +127,8 @@ pub async fn apply(version: &str) -> Result<()> {
     verify(&data, &hash)?;
     let exe = std::env::current_exe()?;
     let mut tmp = tempfile::Builder::new()
-        .suffix(".exe")
+        .prefix(".ReportTools-")
+        .suffix(".tmp.exe")
         .tempfile_in(exe.parent().ok_or("Thiếu thư mục ứng dụng")?)?;
     tmp.write_all(&data)?;
     tmp.as_file().sync_all()?;
@@ -140,6 +141,7 @@ pub async fn apply(version: &str) -> Result<()> {
         ps.creation_flags(0x08000000);
     }
     let result = ps
+        .env_remove("REPORT_UPDATE_FAILED")
         .env("REPORT_PID", std::process::id().to_string())
         .env("REPORT_EXE", exe)
         .env("REPORT_TMP", &path)

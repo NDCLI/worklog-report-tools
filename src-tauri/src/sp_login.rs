@@ -4,12 +4,16 @@ use report_sync::{
     Result,
 };
 use std::{
-    fs,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
     time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
+// Serialize the last generation check and cookie write with logout.
+static SESSION_WRITE: Mutex<()> = Mutex::new(());
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 pub fn open(app: &AppHandle, raw: &str) -> Result<()> {
     let site = extract_sp_site_url(raw)?;
@@ -26,7 +30,7 @@ pub fn open(app: &AppHandle, raw: &str) -> Result<()> {
     let window = WebviewWindowBuilder::new(app, "sp-login", WebviewUrl::External(site.clone()))
         .title("Đăng nhập SharePoint")
         .inner_size(940., 720.)
-        .data_directory(settings::root()?.join("sp_web_profile_v2"))
+        .data_directory(report_sync::profile::for_login(&settings::root()?)?)
         .on_navigation(|u| u.scheme() == "https" || u.as_str() == "about:blank")
         .build()?;
     let app = app.clone();
@@ -53,6 +57,7 @@ pub fn open(app: &AppHandle, raw: &str) -> Result<()> {
             if !cookies.contains_key("FedAuth") || !cookies.contains_key("rtFa") {
                 continue;
             }
+            let _commit = SESSION_WRITE.lock().unwrap_or_else(|e| e.into_inner());
             if !current() {
                 return;
             }
@@ -65,6 +70,7 @@ pub fn open(app: &AppHandle, raw: &str) -> Result<()> {
             } else {
                 let _ = app.emit_to("main", "sp-login-error", "Không lưu được phiên SharePoint");
             }
+            drop(_commit);
             let _ = window.close();
             return;
         }
@@ -72,27 +78,18 @@ pub fn open(app: &AppHandle, raw: &str) -> Result<()> {
     Ok(())
 }
 pub fn logout(app: &AppHandle) -> Result<()> {
-    GENERATION.fetch_add(1, Ordering::SeqCst);
-    if let Some(w) = app.get_webview_window("sp-login") {
-        w.clear_all_browsing_data()?;
-        w.close()?;
+    {
+        let _commit = SESSION_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+        GENERATION.fetch_add(1, Ordering::SeqCst);
     }
-    let dir = settings::cache()?;
-    for name in ["sp_cookies.json", "sp_session.txt", "sp_cache_meta.json"] {
-        let p = dir.join(name);
-        if p.is_file() {
-            fs::remove_file(p)?
+    let window = app.get_webview_window("sp-login");
+    if let Some(w) = window.as_ref() {
+        if w.clear_all_browsing_data().is_err() {
+            eprintln!("WebView2 could not clear browsing data. Resetting the profile.");
         }
     }
-    let profile = settings::root()?.join("sp_web_profile_v2");
-    if profile.exists() {
-        for n in 0..10 {
-            match fs::remove_dir_all(&profile) {
-                Ok(()) => break,
-                Err(_) if n < 9 => std::thread::sleep(Duration::from_millis(300)),
-                Err(e) => return Err(e.into()),
-            }
-        }
-    }
+    let closed = window.map(|w| w.close()).transpose();
+    report_sync::profile::sign_out(&settings::root()?)?;
+    closed?;
     Ok(())
 }

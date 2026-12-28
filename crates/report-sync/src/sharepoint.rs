@@ -205,7 +205,7 @@ fn client(s: &Session) -> Result<Client> {
     let mut headers = header::HeaderMap::new();
     headers.insert(header::COOKIE, s.header()?);
     Ok(Client::builder()
-        .user_agent("ReportTools/3.0.0")
+        .user_agent(concat!("ReportTools/", env!("CARGO_PKG_VERSION")))
         .default_headers(headers)
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             let ok = attempt

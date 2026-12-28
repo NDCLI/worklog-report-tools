@@ -32,6 +32,7 @@ pub struct Store {
 #[derive(Serialize)]
 pub struct Startup {
     version: &'static str,
+    update_failed: bool,
     settings: Settings,
     host: Option<String>,
     check: bool,
@@ -69,6 +70,7 @@ pub fn startup() -> Reply<Startup> {
     }
     Ok(Startup {
         version: updater::running_version(),
+        update_failed: std::env::var_os("REPORT_UPDATE_FAILED").is_some(),
         settings,
         host,
         check: std::env::args().any(|a| a == "--sharepoint-check"),
@@ -237,8 +239,12 @@ pub async fn export_excel(
     Ok(Some(display))
 }
 #[tauri::command]
-pub async fn open_sp_login(app: AppHandle, url: String) -> Reply<()> {
-    sp_login::open(&app, &url).map_err(err)
+pub async fn open_sp_login(app: AppHandle, state: State<'_, Store>, url: String) -> Reply<()> {
+    let _guard = state.sync.lock().await;
+    tauri::async_runtime::spawn_blocking(move || sp_login::open(&app, &url))
+        .await
+        .map_err(err)?
+        .map_err(err)
 }
 #[tauri::command]
 pub async fn logout(app: AppHandle, state: State<'_, Store>) -> Reply<()> {

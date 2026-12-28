@@ -164,7 +164,15 @@
           if(name==="sp")window.setTimeout(()=>document.querySelector<HTMLInputElement>(".url input")?.focus(),50);
           break;
         case "login":await login(false);break;
-        case "logout":await invoke("logout");host=null;toast("Đã đăng xuất SharePoint.");break;
+        case "logout":
+          loginSync=false;
+          working="Đang đăng xuất SharePoint";
+          try {
+            await invoke("logout");
+            host=null;
+            toast("Đã đăng xuất SharePoint.");
+          } finally {working=""}
+          break;
         case "sync":await sync();break;
         case "drive":{
           const files=await invoke<string[]>("find_onedrive");
@@ -218,7 +226,8 @@
         }
       })
     ]);
-    void check();
+    if(initial.update_failed)toast("Cập nhật không thành công. Đã mở lại phiên bản trước.",true);
+    else void check();
     if(paths[0]||paths[1]){
       workspace=true;
       void load([...paths],source).then(()=>{

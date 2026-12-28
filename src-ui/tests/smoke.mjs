@@ -27,7 +27,8 @@ try {
       invoke:async(name,params)=>{
         window.calls.push({name,params});
         if(name.startsWith("plugin:event|"))return 1;
-        if(name==='startup')return {version:"3.0.0-rc.1",settings,host:null,check:false};
+        if(name==='startup')return {version:"3.0.1",settings,host:"demo.sharepoint.com",check:false,update_failed:location.search==="?rollback"};
+        if(name==='logout')return null;
         if(name==='load_dataset')return {tasks,annotators:Object.fromEntries(people.map(n=>[n,n])),inspectors,min_date:'2026-01-01',max_date:'2026-12-28',warnings:[]};
         if(name==='build_report'){
           const q=params.query;
@@ -52,7 +53,7 @@ try {
   await page.locator('td.group').first().waitFor();
   assert.equal((await query()).start,'2026-12-21');
   assert.equal(await page.locator('td.group').first().getAttribute("rowspan"),"6");
-  assert.equal(await page.locator('.version').innerText(),'v3.0.0-rc.1');
+  assert.equal(await page.locator('.version').innerText(),'v3.0.1');
   await shot('task');
   await button('Copy bảng').click();
   assert.match(await page.evaluate(()=>navigator.clipboard.readText()),/OD\tALPHA/);
@@ -85,12 +86,18 @@ try {
   assert.deepEqual(await page.evaluate(()=>window.calls.find(c=>c.name==='export_excel').params.selected),[false,true,true,true,true]);
   await button('← Đổi nguồn').click();
   await page.getByText('Nguồn dữ liệu',{exact:true}).waitFor();
+  await button('Đăng xuất').click();
+  await button('Đăng nhập').waitFor();
+  assert.equal(await page.evaluate(()=>window.calls.filter(c=>c.name==='logout').length),1);
   await shot('sources');
   await button('Tìm trên OneDrive').click();
   await page.locator('.area td.name').first().waitFor();
   await page.setViewportSize({width:960,height:600});
   await shot('compact');
   assert.ok(await page.locator('.topbar').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await page.goto('http://127.0.0.1:4187/?rollback');
+  await page.getByText('Cập nhật không thành công. Đã mở lại phiên bản trước.').waitFor();
+  assert.equal(await page.evaluate(()=>window.calls.some(c=>c.name==='check_update')),false);
   assert.deepEqual(errors,[]);
 } finally {
   await browser.close();
