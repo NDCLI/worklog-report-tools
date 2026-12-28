@@ -7,7 +7,7 @@
   let month=$state("");
   let search=$state("");
   let isolated=$state("");
-  let period=$derived(month||q.start.slice(0,7)||new Date().toISOString().slice(0,7));
+  let period=$derived(month||q.start?.slice(0,7)||new Date().toISOString().slice(0,7));
   let field: "inspectors" | "people"=$derived(inspector?"inspectors":"people");
   let names=$derived(inspector?info.inspectors.map(name=>[name,name]):Object.entries(info.annotators).sort((a,b)=>a[1].localeCompare(b[1])));
   let filtered=$derived(names.filter(([,name])=>name.toLowerCase().includes(search.toLowerCase())));

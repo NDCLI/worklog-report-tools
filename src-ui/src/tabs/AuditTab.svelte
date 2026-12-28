@@ -7,15 +7,28 @@
   const options=[["all","Tất cả"],["mismatch","Không khớp"],["pending","Chưa có data / BBOX"],["ok","Khớp"]];
   let active=$state("all");
   let key=$state("");
-  const id=(a:Entry)=>JSON.stringify([a.person,a.task]);
+  const id=(a:Entry)=>a.person;
   let rows=$derived< Entry[] >(inspector
     ? report.reviewer_audit_rows.map(r=>({person:r.inspector,task:r.task,diffs:r.daily_diffs}))
     : report.all_rows.map(r=>({person:r.annotator,task:r.task,diffs:r.daily_diffs})));
-  let visible=$derived(rows.filter(r=>active==="all"||(active==="ok"?!r.diffs.length:r.diffs.some(d=>d.kind.startsWith(active))))
-    .sort((a,b)=>a.person.localeCompare(b.person)||a.task.localeCompare(b.task)));
-  let selected=$derived(visible.find(r=>id(r)===key)??visible.find(r=>r.person===focusPerson&&(!focusTask||r.task===focusTask))??visible[0]);
-  let details=$derived(selected?.diffs.filter(d=>active==="all"||d.kind.startsWith(active))??[]);
-  function bad(r:Entry){return r.diffs.filter(d=>d.kind==="mismatch").length}
+  let visible=$derived.by(()=>{
+    const grouped=new Map<string,Entry[]>();
+    for(const row of rows){
+      if(active!=="all"&&status(row.diffs)!==active)continue;
+      const list=grouped.get(row.person)??[];
+      list.push(row);
+      grouped.set(row.person,list);
+    }
+    return Array.from(grouped,([person,list])=>{
+      const issues=list.filter(r=>r.diffs.length);
+      const task=(issues.length?issues:list).map(r=>r.task).join(", ");
+      const diffs=list.flatMap(r=>r.diffs).sort((a,b)=>Number(a.kind!=="mismatch")-Number(b.kind!=="mismatch"));
+      return {person,task,diffs};
+    }).sort((a,b)=>a.person.localeCompare(b.person));
+  });
+  let selected=$derived(visible.find(r=>r.person===(key||focusPerson))??visible[0]);
+  let linked=$derived(!key&&active==="all"&&selected?.person===focusPerson&&focusTask);
+  let details=$derived(selected?.diffs.filter(d=>!linked||d.task===focusTask)??[]);
   function names(d:Diff){return "inspector" in d?[d.inspector,d.annotator]:[d.annotator,d.inspectors.join(", ")]}
   function mode(flag:boolean){inspector=flag;active="all";key=""}
   $effect(()=>{
@@ -40,14 +53,16 @@
         <tr class={{"selected":r===selected}} onclick={()=>key=id(r)}>
           <td class="name"><button class="link" onclick={()=>key=id(r)}>{r.person}</button></td><td class="name">{r.task}</td>
           <td class="center"><span class={"badge "+status(r.diffs)}>{status(r.diffs)==="ok"?"✓ Khớp":status(r.diffs)==="mismatch"?"⚠ Không khớp":r.diffs.every(missing)?"⏳ Chưa nhập BBOX":"⏳ Chưa có data"}</span></td>
-          <td class="center">{[bad(r)?bad(r)+" không khớp":"",r.diffs.length>bad(r)?(r.diffs.length-bad(r))+" chờ bổ sung":""].filter(Boolean).join(" · ")||"—"}</td>
+          <td class="center">{r.diffs.length}</td>
         </tr>
       {/each}</tbody>
     </table>
     {#if !visible.length}<p class="empty">Không có dòng phù hợp với bộ lọc.</p>{/if}
   </div>
   <div class="subpanel">
-    <h3>{selected?selected.person+" · "+selected.task:"Chi tiết"} <small>{details.length} dòng</small></h3>
+    <h3>{selected?selected.person+" · "+(linked||selected.task):"Chi tiết"} <small>{details.length} dòng</small>
+      {#if linked}<button class="link" onclick={()=>key=focusPerson}>Hiện mọi task</button>{/if}
+    </h3>
     <div class="table-box detail">
       <table><thead><tr>
         <th>Loại</th><th>{inspector?"Inspector":"Annotator"}</th><th>{inspector?"Annotator":"Inspector"}</th>

@@ -57,6 +57,9 @@ try {
   assert.match(await page.evaluate(()=>navigator.clipboard.readText()),/OD\tALPHA/);
   await page.locator('.area td.name').first().dblclick();
   await page.getByText("⚠ SAI ID JOB",{exact:true}).waitFor();
+  assert.equal(await page.locator('.master tbody tr').count(),6);
+  assert.ok(await page.locator('.content').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  assert.ok(await page.locator('.master').evaluate(el=>el.scrollWidth<=el.clientWidth));
   await shot('audit');
   await button('Không khớp').click();
   assert.equal(await page.locator('.master tbody tr').count(),1);
@@ -73,6 +76,7 @@ try {
   await page.keyboard.press('Control+f');
   assert.equal(await page.evaluate(()=>document.activeElement.id),'search');
   await button('Tối').click();
+  assert.ok(await button('Sáng').evaluate(el=>getComputedStyle(el).backgroundColor!=="rgb(255, 255, 255)"));
   await shot('dark');
   await page.keyboard.press('Control+e');
   await page.locator('dialog input').first().uncheck();

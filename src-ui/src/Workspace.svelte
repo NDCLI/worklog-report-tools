@@ -171,7 +171,7 @@
           if(!files[0]&&!files[1]){toast("Không tìm thấy file trong thư mục OneDrive.",true);return}
           await load(files,"onedrive");break;
         }
-        case "open":await load([...paths],"local");break;
+        case "open":await load([...paths],paths.every((p,i)=>p===[settings.worklog_path,settings.rework_path,settings.dist_path][i])?source:"local");break;
         case "copy":if(ready)await copy();break;
         case "export":if(ready)dialog="export";break;
       }

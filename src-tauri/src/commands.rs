@@ -291,3 +291,31 @@ pub fn self_check() -> Result<()> {
     sharepoint::build_download_candidates(report_sync::defaults::DEFAULT_SP_WL_URL)?;
     Ok(())
 }
+
+/// Exercise the release binary's normal import/report/export pipeline without
+/// touching a user's settings, cache, or existing reports.
+pub fn export_check(args: Vec<String>) -> Result<()> {
+    let [fixtures, output] = args.as_slice() else {
+        return Err("Expected fixture directory and new .xlsx output".into());
+    };
+    let path = Path::new(output);
+    if path.exists() || path.extension().is_none_or(|ext| ext != "xlsx") {
+        return Err("Expected a new .xlsx file".into());
+    }
+    let [wl, rw, dist] = ["sample-wl.xlsx", "sample-rw.xlsx", "sample-dist.xlsx"].map(|name| {
+        Path::new(fixtures)
+            .join(name)
+            .to_string_lossy()
+            .into_owned()
+    });
+    let ds = parser::load_dataset(&wl, &rw, &dist, false)?;
+    let day = NaiveDate::from_ymd_opt(2026, 12, 1).ok_or("Invalid date")?;
+    let report = report::build_report(&ds, day, day, &Filters::default(), "rework");
+    if !ds.warnings.is_empty()
+        || report.annotator_rows.len() != 2
+        || report.inspector_groups.len() != 1
+    {
+        return Err("Invalid fixture results".into());
+    }
+    exporter::export_excel(path, &report, [true; 5], true)
+}

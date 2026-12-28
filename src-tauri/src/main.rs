@@ -5,8 +5,17 @@ mod sp_login;
 mod updater;
 use commands::*;
 fn main() {
-    if std::env::args().any(|a| a == "--self-check") {
-        if let Err(e) = self_check() {
+    let mut args = std::env::args().skip(1);
+    if let Some(mode) = args
+        .next()
+        .filter(|s| s == "--self-check" || s == "--export-check")
+    {
+        let result = if mode == "--self-check" {
+            self_check()
+        } else {
+            export_check(args.collect())
+        };
+        if let Err(e) = result {
             eprintln!("{e}");
             std::process::exit(1)
         }
