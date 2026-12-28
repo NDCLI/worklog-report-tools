@@ -8,4 +8,5 @@ pub mod xml_xlsx;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub mod audit;
+pub mod exporter;
 pub mod report;

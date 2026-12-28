@@ -275,3 +275,70 @@ pub fn build_report(
     reviewer::build_reviewer_audit(ds, &mut result, filters);
     result
 }
+
+#[derive(serde::Serialize, Clone)]
+pub struct Rank<'a> {
+    pub name: &'a str,
+    pub load: f64,
+    pub bbox: f64,
+    pub error: f64,
+    pub score: f64,
+}
+pub fn ranking(report: &ReportResult, inspectors: bool, performance: bool) -> Vec<Rank<'_>> {
+    let mut rows: Vec<_> = if inspectors {
+        report
+            .inspector_groups
+            .iter()
+            .filter(|g| g.total_work_load > 0.)
+            .map(|g| Rank {
+                name: &g.inspector,
+                load: g.total_work_load,
+                bbox: g.total_work_bbox,
+                error: g.error_rate(),
+                score: 0.,
+            })
+            .collect()
+    } else {
+        report
+            .annotator_rows
+            .iter()
+            .filter(|r| !r.is_reviewer() && r.work_load > 0.)
+            .map(|r| Rank {
+                name: &r.annotator,
+                load: r.work_load,
+                bbox: r.work_bbox,
+                error: r.error_rate(),
+                score: 0.,
+            })
+            .collect()
+    };
+    let min = rows.iter().map(|r| r.error).fold(f64::INFINITY, f64::min);
+    let max = rows
+        .iter()
+        .map(|r| r.error)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let load = rows.iter().map(|r| r.load).fold(0., f64::max);
+    let bbox = rows.iter().map(|r| r.bbox).fold(0., f64::max);
+    for r in &mut rows {
+        let q = if max > min {
+            (max - r.error) / (max - min) * 100.
+        } else {
+            100.
+        };
+        let vf = ratio(r.load, load) * 100.;
+        let vb = if bbox > 0. { r.bbox / bbox * 100. } else { vf };
+        r.score = 0.5 * q + 0.25 * (vf + vb);
+    }
+    rows.sort_by(|a, b| {
+        let primary = if performance {
+            b.score.total_cmp(&a.score)
+        } else {
+            std::cmp::Ordering::Equal
+        };
+        primary
+            .then_with(|| a.error.total_cmp(&b.error))
+            .then_with(|| b.load.total_cmp(&a.load))
+            .then_with(|| a.name.to_uppercase().cmp(&b.name.to_uppercase()))
+    });
+    rows
+}
